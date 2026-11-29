@@ -20,6 +20,7 @@ import {
 } from '../lib/observability-stack.js';
 import { PublishStack } from '../lib/publish-stack.js';
 import { validateAllowedOrigins } from '../lib/origins.js';
+import { applyRoleGuards } from '../lib/role-guards.js';
 import { SiteBuildStack } from '../lib/site-build-stack.js';
 import { SKIP_SITE_SOURCE_CONTEXT, createSiteSourceZip } from '../lib/site-source.js';
 import { SiteStack } from '../lib/site-stack.js';
@@ -212,5 +213,9 @@ if (alertEmail !== undefined || deploy.emulated) {
 // Convención de etiquetas (CLAUDE.md 9.1): se aplican a todos los stacks.
 Tags.of(app).add('Project', 'canteras-naturales');
 Tags.of(app).add('Env', deploy.name);
+
+// Solo en AWS real: límite de permisos `canteras-permissions-boundary` y ruta `/canteras/` en TODOS los
+// roles (la política de ejecución del bootstrap niega crear roles sin ellos). Con Floci no cambia nada.
+applyRoleGuards(app, deploy);
 
 app.synth();

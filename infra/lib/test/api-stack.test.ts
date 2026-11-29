@@ -2248,6 +2248,16 @@ describe('ApiStack: Lambda QuotesCreate (ruta pública)', () => {
       );
     });
 
+    it('en AWS real exige que el parámetro viva bajo /canteras/ (el límite de permisos solo deja leer ahí)', () => {
+      expect(() => build({ turnstileSecretParam: '/otra/ruta/secreto' })).toThrow(/\/canteras\//);
+      expect(() => build({ turnstileSecretParam: '/canteras-x/secreto' })).toThrow(/\/canteras\//);
+      expect(() => build({ turnstileSecretParam: PARAM })).not.toThrow();
+      // Con el emulador no hay límite de permisos: se conserva el comportamiento de siempre.
+      expect(() =>
+        build({ emulated: true, turnstileSecretParam: '/otra/ruta/secreto' }),
+      ).not.toThrow();
+    });
+
     it('ningún secreto en variables de entorno de ninguna Lambda', () => {
       for (const o of [
         {},

@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { SITE_SOURCE_PLACEHOLDER as ASSEMBLY_PLACEHOLDER } from '../../../scripts/assembly-lib.js';
-import { DEPLOY_AREAS } from '../../../scripts/preflight-lib.js';
+import {
+  DEPLOY_AREAS,
+  SSM_PARAMETER_PREFIX as PREFLIGHT_SSM_PREFIX,
+} from '../../../scripts/preflight-lib.js';
 import { resolveScriptRegion } from '../../../scripts/region-lib.js';
 import { destinationFromEnv } from '../../../scripts/sync-site-lib.js';
+import { SSM_PARAMETER_PREFIX } from '../bootstrap-policies.js';
 import { DEPLOY_STACK_AREAS, resolveEnv, siteBuildProjectName } from '../config.js';
 import { SITE_SOURCE_PLACEHOLDER } from '../site-source.js';
 
@@ -30,6 +34,10 @@ describe('paridad entre infra y scripts', () => {
       expect(destinationFromEnv(env, 'site', appEnv)).toBeDefined();
     },
   );
+
+  it('el preflight exige la misma ruta de parámetros SSM que el límite de permisos', () => {
+    expect(PREFLIGHT_SSM_PREFIX).toBe(SSM_PARAMETER_PREFIX);
+  });
 
   it('la marca del origen no desplegable es la misma', () => {
     expect(ASSEMBLY_PLACEHOLDER).toBe(SITE_SOURCE_PLACEHOLDER);

@@ -22,6 +22,7 @@ import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { type ILogGroup, LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { type Construct } from 'constructs';
 
+import { SSM_PARAMETER_PREFIX } from './bootstrap-policies.js';
 import { FLOCI_API_PORT, FLOCI_IP, type DeployEnv } from './config.js';
 import { AUDIT_SCOPE_INDEX, QUOTES_BY_DATE_INDEX, QUOTES_BY_STATUS_INDEX } from './data-stack.js';
 import { mergeOrigins, validateAllowedOrigins, validateSiteOrigins } from './origins.js';
@@ -348,6 +349,17 @@ export class ApiStack extends Stack {
     ) {
       throw new Error(
         'TURNSTILE_SECRET_PARAM no es un nombre de parámetro SSM válido: usa /ruta/nombre, sin comodines.',
+      );
+    }
+    // En AWS real el límite de permisos de los roles solo deja leer parámetros bajo esta ruta
+    // (`bootstrap-policies.ts`): fuera de ella, `POST /quotes` fallaría en tiempo de ejecución.
+    if (
+      turnstileSecretParam !== undefined &&
+      !deploy.emulated &&
+      !turnstileSecretParam.startsWith(SSM_PARAMETER_PREFIX)
+    ) {
+      throw new Error(
+        `En AWS real TURNSTILE_SECRET_PARAM debe empezar con ${SSM_PARAMETER_PREFIX} (p. ej. ${SSM_PARAMETER_PREFIX}dev/turnstile-secret).`,
       );
     }
     // Se valida SIEMPRE (también con emulador) para que un error de configuración no pase

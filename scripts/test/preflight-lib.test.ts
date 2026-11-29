@@ -73,6 +73,8 @@ describe('preflight: variables', () => {
     ['SES_IDENTITY_ARN', `arn:aws:ses:us-east-2:${ACCOUNT}:identity/*`],
     ['SES_RECIPIENT_IDENTITY_ARNS', 'centinela@example.com'],
     ['TURNSTILE_SECRET_PARAM', 'centinela-sin-barra'],
+    // El límite de permisos de AWS real solo deja leer parámetros bajo /canteras/.
+    ['TURNSTILE_SECRET_PARAM', '/centinela/turnstile'],
     ['PUBLIC_TURNSTILE_SITE_KEY', 'test-pass'],
     ['PUBLIC_TURNSTILE_SITE_KEY', 'centinela con espacios'],
     ['ALERT_EMAIL', 'centinela-sin-arroba'],

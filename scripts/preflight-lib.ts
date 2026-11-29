@@ -81,10 +81,16 @@ const sesArn = (arn: string, env: NodeJS.ProcessEnv): boolean => {
 };
 const SES_HINT = `debe ser arn:aws:ses:${REAL_AWS_REGION}:<AWS_ACCOUNT_ID>:identity/<nombre>, sin comodines`;
 
+/**
+ * Ruta de los parámetros que el límite de permisos de AWS real deja leer. Repite
+ * `SSM_PARAMETER_PREFIX` de `infra/lib/bootstrap-policies.ts` (hay prueba de paridad).
+ */
+export const SSM_PARAMETER_PREFIX = '/canteras/';
+
 const ssmParam: Check = (raw) =>
-  raw.length <= 1011 && SSM_PARAM_RE.test(raw)
+  raw.length <= 1011 && SSM_PARAM_RE.test(raw) && raw.startsWith(SSM_PARAMETER_PREFIX)
     ? undefined
-    : 'debe ser un nombre de parámetro SSM (/ruta/nombre), sin comodines';
+    : `debe ser un nombre de parámetro SSM bajo ${SSM_PARAMETER_PREFIX} (${SSM_PARAMETER_PREFIX}<entorno>/<nombre>), sin comodines`;
 
 const COMMON: Record<string, Check> = {
   APP_ENV: (raw) => (raw === 'dev' || raw === 'prod' ? undefined : 'debe ser dev o prod'),
