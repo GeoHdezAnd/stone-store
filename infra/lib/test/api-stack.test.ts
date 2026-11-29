@@ -2873,3 +2873,19 @@ describe('ApiStack: AdminPublish reconstruye el sitio', () => {
     },
   );
 });
+
+describe('ApiStack: orden entre la etapa y sus rutas', () => {
+  // En AWS real, la etapa se rechaza (404) si RouteSettings nombra una ruta que aún no existe.
+  it('la etapa depende de cada ruta nombrada en RouteSettings', () => {
+    const template = synth();
+    const [stage] = Object.values(template.findResources('AWS::ApiGatewayV2::Stage'));
+    const routes = Object.entries(template.findResources('AWS::ApiGatewayV2::Route'));
+    const expected = Object.keys(stage?.Properties.RouteSettings ?? {}).map(
+      (key) => routes.find(([, route]) => route.Properties.RouteKey === key)?.[0],
+    );
+
+    expect(expected.length).toBeGreaterThan(0);
+    expect(expected).not.toContain(undefined);
+    expect(stage?.DependsOn ?? []).toEqual(expect.arrayContaining(expected as string[]));
+  });
+});

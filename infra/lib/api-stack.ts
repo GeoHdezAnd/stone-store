@@ -4,6 +4,7 @@ import { MEDIA_ENTITIES, SETTINGS_ROW_KEYS } from '@canteras/shared';
 
 import { CfnOutput, Duration, Fn, RemovalPolicy, Stack, Token, type StackProps } from 'aws-cdk-lib';
 import {
+  CfnRoute,
   CfnStage,
   CorsHttpMethod,
   HttpApi,
@@ -1047,6 +1048,16 @@ export class ApiStack extends Stack {
     addAdminResource('metrics', adminMetrics);
     for (const resource of ['stones', 'projects', 'finishes', 'services']) {
       addAdminResource(resource, adminCatalog);
+    }
+
+    // AWS real rechaza la etapa (404) si `RouteSettings` nombra una ruta que aún no existe, y
+    // CloudFormation no deduce ese orden: la etapa debe depender de esas rutas. Floci no lo valida.
+    const cfnStage = stage.node.defaultChild as CfnStage;
+    const throttledKeys = new Set(Object.keys(cfnStage.routeSettings as Record<string, unknown>));
+    for (const child of this.httpApi.node.findAll()) {
+      if (child instanceof CfnRoute && throttledKeys.has(child.routeKey)) {
+        cfnStage.addDependency(child);
+      }
     }
 
     new CfnOutput(this, 'ApiUrl', { value: this.httpApi.apiEndpoint });
