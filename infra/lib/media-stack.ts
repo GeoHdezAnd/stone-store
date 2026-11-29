@@ -48,8 +48,8 @@ import { validateAllowedOrigins } from './origins.js';
  *   plataforma con `--os`, `--cpu` y `--libc` (en Linux hay que indicar glibc).
  * - https://docs.aws.amazon.com/lambda/latest/dg/nodejs-package.html : las dependencias nativas deben
  *   compilarse para la arquitectura de la función.
- * Por eso esbuild deja `sharp` como módulo externo y un `afterBundling` lo instala en el paquete para
- * linux/arm64/glibc (el runtime Node 22 de Lambda es Amazon Linux 2023, glibc 2.34 >= 2.28 requerido).
+ * Por eso esbuild deja `sharp` como módulo externo y un `afterBundling` lo instala (`npm ci` con el
+ * lockfile de `infra/sharp-lambda`) en el paquete para linux/arm64/glibc (el runtime Node 22 de Lambda es Amazon Linux 2023, glibc 2.34 >= 2.28 requerido).
  *
  * El empaquetado necesita RED (npm descarga el binario), así que solo ocurre con la bandera de
  * contexto `-c packSharp=true`, OBLIGATORIA fuera del emulador: sin ella el stack LANZA un error
@@ -106,15 +106,34 @@ const VARIANTS_MAX_EVENT_AGE = Duration.hours(1);
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..');
 
-/** Comando que instala sharp para la plataforma del runtime (linux, arm64, glibc) en el paquete. */
+/**
+ * Paquete aparte con SOLO sharp y su lockfile: `npm ci` instala versiones exactas y comprueba el
+ * hash (`integrity`) de cada una. Una prueba exige que coincidan con el `package-lock.json` de la
+ * raíz. Al actualizar sharp, regenera ese lockfile con
+ * `npm install --package-lock-only --ignore-scripts` dentro de la carpeta.
+ * (Pasar los paquetes `@img/*-linux-arm64` como argumentos de `npm install` no sirve: npm valida la
+ * plataforma de las dependencias directas contra la máquina que instala y falla con EBADPLATFORM.)
+ */
+const SHARP_LAMBDA_DIR = join(REPO_ROOT, 'infra', 'sharp-lambda');
+
+/**
+ * Comandos que instalan sharp para la plataforma del runtime (linux, arm64, glibc) en el paquete.
+ * `--ignore-scripts`: ningún paquete ejecuta código al instalarse (sharp 0.35 no lo necesita: el
+ * binario llega precompilado en sus dependencias opcionales `@img/*`).
+ */
 export function sharpInstallCommand(outputDir: string): string {
+  const manifests = ['package.json', 'package-lock.json']
+    .map((file) => `"${join(SHARP_LAMBDA_DIR, file)}"`)
+    .join(' ');
   return [
-    'npm install',
-    `--prefix "${outputDir}"`,
-    '--no-save --no-package-lock --no-audit --no-fund --omit=dev',
-    '--os=linux --cpu=arm64 --libc=glibc',
-    `sharp@${SHARP_VERSION}`,
-  ].join(' ');
+    `cp ${manifests} "${outputDir}/"`,
+    [
+      'npm ci',
+      `--prefix "${outputDir}"`,
+      '--ignore-scripts --no-audit --no-fund --omit=dev',
+      '--os=linux --cpu=arm64 --libc=glibc',
+    ].join(' '),
+  ].join(' && ');
 }
 
 export interface MediaStackProps extends StackProps {

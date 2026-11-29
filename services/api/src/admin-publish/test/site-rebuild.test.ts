@@ -1,45 +1,57 @@
-import { describe, expect, it } from 'vitest';
 import {
-  GithubRebuilder,
-  isValidRef,
-  isValidRepository,
-  isValidWorkflowFile,
+  AccountLimitExceededException,
+  CodeBuildClient,
+  InvalidInputException,
+  ResourceNotFoundException,
+  StartBuildCommand,
+} from '@aws-sdk/client-codebuild';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  CODEBUILD_CLIENT_CONFIG,
+  CodeBuildRebuilder,
+  isValidProjectName,
   NoopRebuilder,
+  REBUILD_FAILURE_REASONS,
   REBUILD_TIMEOUT_MS,
-  type DispatchFetch,
   type SiteRebuilder,
+  type StartBuildClient,
 } from '../site-rebuild';
 
-const TOKEN = 'github_pat_CENTINELA_NO_DEBE_SALIR';
+const CENTINELA = 'MENSAJE_CRUDO_CENTINELA_arn:aws:iam::123456789012:role/secreto';
 const INPUT = { version: 'v0007', requestId: 'req-123' };
+const PROJECT = 'canteras-site-build-dev';
 
-interface Captured {
-  url: string;
-  init: Parameters<DispatchFetch>[1];
-}
-
-function build(
-  over: {
-    fetch?: DispatchFetch;
-    token?: () => Promise<string>;
-    timeoutMs?: number;
-  } = {},
-) {
-  const calls: Captured[] = [];
-  const inner: DispatchFetch = over.fetch ?? (async () => ({ status: 204 }));
-  const rebuilder = new GithubRebuilder({
-    token: over.token ?? (async () => TOKEN),
-    repository: 'mi-dueno/mi-repo',
-    workflowFile: 'site-build.yml',
-    ref: 'main',
-    fetch: async (url, init) => {
-      calls.push({ url, init });
-      return inner(url, init);
+function build(over: { send?: StartBuildClient['send']; timeoutMs?: number } = {}) {
+  const calls: { command: StartBuildCommand; signal: AbortSignal }[] = [];
+  const inner: StartBuildClient['send'] = over.send ?? (async () => ({}));
+  const client: StartBuildClient = {
+    send: async (command, options) => {
+      calls.push({ command, signal: options.abortSignal });
+      return inner(command, options);
     },
+  };
+  const rebuilder = new CodeBuildRebuilder({
+    client,
+    projectName: PROJECT,
     ...(over.timeoutMs === undefined ? {} : { timeoutMs: over.timeoutMs }),
   });
   return { rebuilder, calls };
 }
+
+const failing = (error: unknown) =>
+  build({
+    send: async () => {
+      throw error;
+    },
+  }).rebuilder.request(INPUT);
+
+const named = (name: string): Error => Object.assign(new Error(CENTINELA), { name });
+const sdk = { message: CENTINELA, $metadata: {} };
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('NoopRebuilder', () => {
   it('responde not_configured sin hacer nada', async () => {
@@ -48,170 +60,133 @@ describe('NoopRebuilder', () => {
   });
 });
 
-describe('GithubRebuilder: la petición', () => {
-  it('hace POST a la API de dispatches del workflow con las cabeceras y el cuerpo esperados', async () => {
+describe('CodeBuildRebuilder: la petición', () => {
+  it('llama StartBuild SOLO con projectName e idempotencyToken (sin ningún override)', async () => {
     const { rebuilder, calls } = build();
     expect(await rebuilder.request(INPUT)).toEqual({ status: 'requested' });
     expect(calls).toHaveLength(1);
-    const { url, init } = calls[0] as Captured;
-    expect(url).toBe(
-      'https://api.github.com/repos/mi-dueno/mi-repo/actions/workflows/site-build.yml/dispatches',
-    );
-    expect(init.method).toBe('POST');
-    expect(init.redirect).toBe('error');
-    expect(init.headers['accept']).toBe('application/vnd.github+json');
-    expect(init.headers['authorization']).toBe(`Bearer ${TOKEN}`);
-    expect(init.headers['x-github-api-version']).toBe('2022-11-28');
-    expect(init.headers['user-agent']).toBeTruthy();
-    expect(JSON.parse(init.body)).toEqual({ ref: 'main', inputs: { version: 'v0007' } });
+    const { command } = calls[0]!;
+    expect(command).toBeInstanceOf(StartBuildCommand);
+    expect(command.input).toStrictEqual({ projectName: PROJECT, idempotencyToken: 'req-123' });
   });
 
-  it('las cabeceras son EXACTAMENTE estas y el token solo viaja en authorization', async () => {
+  it('pasa una señal de cancelación al cliente', async () => {
     const { rebuilder, calls } = build();
     await rebuilder.request(INPUT);
-    const headers = (calls[0] as Captured).init.headers;
-    expect(Object.keys(headers).sort()).toEqual([
-      'accept',
-      'authorization',
-      'content-type',
-      'user-agent',
-      'x-github-api-version',
-    ]);
-    for (const [nombre, valor] of Object.entries(headers)) {
-      if (nombre === 'authorization') continue;
-      expect(valor, nombre).not.toContain(TOKEN);
-    }
+    expect(calls[0]!.signal).toBeInstanceOf(AbortSignal);
+    expect(calls[0]!.signal.aborted).toBe(false);
   });
 
-  it('recorta el token antes de armar la cabecera (sin «Bearer  tok»)', async () => {
-    const { rebuilder, calls } = build({ token: async () => `  ${TOKEN}\n` });
-    expect(await rebuilder.request(INPUT)).toEqual({ status: 'requested' });
-    expect((calls[0] as Captured).init.headers['authorization']).toBe(`Bearer ${TOKEN}`);
+  it('el cliente real no reintenta y tiene plazos de conexión y de petición bajo el total', async () => {
+    expect(CODEBUILD_CLIENT_CONFIG.maxAttempts).toBe(1);
+    const { connectionTimeout, requestTimeout } = CODEBUILD_CLIENT_CONFIG.requestHandler;
+    expect(connectionTimeout + requestTimeout).toBeLessThanOrEqual(REBUILD_TIMEOUT_MS);
+    const client = new CodeBuildClient({ ...CODEBUILD_CLIENT_CONFIG, region: 'us-east-2' });
+    expect(await client.config.maxAttempts()).toBe(1);
   });
 
-  it('el cuerpo no contiene el token ni el requestId', async () => {
-    const { rebuilder, calls } = build();
-    await rebuilder.request(INPUT);
-    const body = (calls[0] as Captured).init.body;
-    expect(body).not.toContain(TOKEN);
-    expect(body).not.toContain('req-123');
-  });
-
-  it.each([200, 204])('el estado %i cuenta como éxito', async (status) => {
-    const { rebuilder } = build({ fetch: async () => ({ status }) });
-    expect(await rebuilder.request(INPUT)).toEqual({ status: 'requested' });
-  });
-});
-
-describe('GithubRebuilder: fallos (best-effort, nunca lanza)', () => {
-  it.each([201, 301, 401, 403, 404, 422, 429, 500, 502, 503])(
-    'HTTP %i: failed con motivo http_<código>',
-    async (status) => {
-      const { rebuilder } = build({ fetch: async () => ({ status }) });
-      expect(await rebuilder.request(INPUT)).toEqual({
-        status: 'failed',
-        reason: `http_${status}`,
-      });
-    },
-  );
-
-  it('error de red: failed sin filtrar el mensaje del error', async () => {
-    const { rebuilder } = build({
-      fetch: async () => {
-        throw new Error(`fallo con ${TOKEN} dentro`);
-      },
-    });
-    const out = await rebuilder.request(INPUT);
-    expect(out).toEqual({ status: 'failed', reason: 'network_error' });
-    expect(JSON.stringify(out)).not.toContain(TOKEN);
-  });
-
-  it('SSM caído: failed token_unavailable y no llama a GitHub', async () => {
-    const { rebuilder, calls } = build({
-      token: async () => {
-        throw new Error('AccessDenied');
-      },
-    });
-    expect(await rebuilder.request(INPUT)).toEqual({
-      status: 'failed',
-      reason: 'token_unavailable',
-    });
-    expect(calls).toHaveLength(0);
-  });
-
-  it.each(['', '   '])(
-    'token vacío (%j): failed token_empty y no llama a GitHub',
-    async (vacio) => {
-      const { rebuilder, calls } = build({ token: async () => vacio });
-      expect(await rebuilder.request(INPUT)).toEqual({ status: 'failed', reason: 'token_empty' });
-      expect(calls).toHaveLength(0);
-    },
-  );
-
-  it('el plazo total es de 3 s por defecto', () => {
+  it('el plazo total es de 3 s', () => {
     expect(REBUILD_TIMEOUT_MS).toBe(3000);
   });
+});
 
-  it('si GitHub no responde a tiempo: timeout y se aborta la petición', async () => {
-    let signal: AbortSignal | undefined;
-    const { rebuilder } = build({
-      timeoutMs: 20,
-      fetch: (_url, init) => {
-        signal = init.signal;
-        return new Promise(() => undefined);
-      },
-    });
-    expect(await rebuilder.request(INPUT)).toEqual({ status: 'failed', reason: 'timeout' });
-    expect(signal?.aborted).toBe(true);
+describe('CodeBuildRebuilder: fallos (best-effort, lista cerrada de motivos)', () => {
+  it.each([
+    ['AccountLimitExceededException', new AccountLimitExceededException(sdk), 'busy'],
+    ['ResourceNotFoundException', new ResourceNotFoundException(sdk), 'project_not_found'],
+    ['InvalidInputException', new InvalidInputException(sdk), 'invalid_request'],
+    ['AccessDeniedException', named('AccessDeniedException'), 'access_denied'],
+    ['ThrottlingException', named('ThrottlingException'), 'throttled'],
+    ['TimeoutError (plazo del cliente)', named('TimeoutError'), 'timeout'],
+    ['AbortError', named('AbortError'), 'timeout'],
+    ['cualquier otro error', named(CENTINELA), 'unknown'],
+    ['un valor que no es Error', CENTINELA, 'unknown'],
+    ['un nombre heredado de Object', named('toString'), 'unknown'],
+  ])('%s -> %s, sin el mensaje crudo', async (_n, error, reason) => {
+    const out = await failing(error);
+    expect(out).toStrictEqual({ status: 'failed', reason });
+    expect(JSON.stringify(out)).not.toContain('CENTINELA');
   });
 
-  it('el plazo incluye la lectura del token en SSM', async () => {
+  it('todos los motivos posibles están en la lista cerrada', () => {
+    expect([...REBUILD_FAILURE_REASONS].sort()).toEqual(
+      [
+        'access_denied',
+        'busy',
+        'invalid_request',
+        'project_not_found',
+        'throttled',
+        'timeout',
+        'unknown',
+      ].sort(),
+    );
+  });
+
+  it('un SDK que nunca responde: timeout al cumplirse el plazo y se cancela la señal', async () => {
     const { rebuilder, calls } = build({
+      send: () => new Promise(() => undefined),
       timeoutMs: 20,
-      token: () => new Promise(() => undefined),
     });
     expect(await rebuilder.request(INPUT)).toEqual({ status: 'failed', reason: 'timeout' });
-    expect(calls).toHaveLength(0);
+    expect(calls[0]!.signal.aborted).toBe(true);
   });
 
-  it('con un plazo vencido, una respuesta tardía no cambia el resultado', async () => {
+  it('usa el plazo de 3 s por defecto', async () => {
+    vi.useFakeTimers();
+    const { rebuilder } = build({ send: () => new Promise(() => undefined) });
+    let done = false;
+    const pending = rebuilder.request(INPUT).then((o) => {
+      done = true;
+      return o;
+    });
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ status: 'failed', reason: 'timeout' });
+  });
+
+  it('un rechazo tardío (después del plazo) queda atendido', async () => {
+    let reject: (e: Error) => void = () => undefined;
     const { rebuilder } = build({
-      timeoutMs: 20,
-      fetch: () => new Promise((resolve) => setTimeout(() => resolve({ status: 204 }), 60)),
+      send: () =>
+        new Promise((_r, r) => {
+          reject = r;
+        }),
+      timeoutMs: 10,
     });
     expect(await rebuilder.request(INPUT)).toEqual({ status: 'failed', reason: 'timeout' });
+    reject(new Error('tarde'));
+    await new Promise((r) => setTimeout(r, 5));
   });
 });
 
-describe('GithubRebuilder: validación de la configuración', () => {
-  const base = {
-    token: async () => TOKEN,
-    repository: 'mi-dueno/mi-repo',
-    workflowFile: 'site-build.yml',
-    ref: 'main',
-  };
+describe('nombre del proyecto', () => {
+  it.each(['canteras-site-build-dev', 'ab', 'A_b-1', `a${'b'.repeat(149)}`])(
+    'acepta %s',
+    (name) => {
+      expect(isValidProjectName(name)).toBe(true);
+    },
+  );
 
   it.each([
-    ['repository', { repository: 'sin-barra' }],
-    ['repository', { repository: 'a/b/c' }],
-    ['repository', { repository: 'a/b?x=1' }],
-    ['repository', { repository: '../x' }],
-    ['workflowFile', { workflowFile: 'site-build.txt' }],
-    ['workflowFile', { workflowFile: '../site-build.yml' }],
-    ['workflowFile', { workflowFile: 'a/b.yml' }],
-    ['ref', { ref: '' }],
-    ['ref', { ref: 'main; rm' }],
-    ['ref', { ref: '-main' }],
-  ])('rechaza un %s inválido', (_campo, over) => {
-    expect(() => new GithubRebuilder({ ...base, ...over })).toThrow();
+    '',
+    'a',
+    '-abc',
+    '_abc',
+    'a b',
+    'a/b',
+    'a*',
+    'a.b',
+    'abc\n',
+    'arn:aws:codebuild:us-east-2:123456789012:project/x',
+    `a${'b'.repeat(150)}`,
+  ])('rechaza %j', (name) => {
+    expect(isValidProjectName(name)).toBe(false);
   });
 
-  it('los validadores aceptan valores normales', () => {
-    expect(isValidRepository('canteras/stone-store')).toBe(true);
-    expect(isValidRepository('a.b_c-d/e.f')).toBe(true);
-    expect(isValidWorkflowFile('site-build.yml')).toBe(true);
-    expect(isValidWorkflowFile('build.yaml')).toBe(true);
-    expect(isValidRef('main')).toBe(true);
-    expect(isValidRef('release/dev')).toBe(true);
+  it('el constructor rechaza un nombre no válido', () => {
+    expect(
+      () => new CodeBuildRebuilder({ client: { send: async () => ({}) }, projectName: 'a/b' }),
+    ).toThrow(/no válido/);
   });
 });

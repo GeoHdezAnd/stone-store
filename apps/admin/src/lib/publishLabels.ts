@@ -65,6 +65,12 @@ export function rebuildNotice(
   if (status === 'requested') {
     return { tone: 'info', text: 'El sitio se está actualizando; tarda unos minutos.' };
   }
+  if (status === 'busy') {
+    return {
+      tone: 'info',
+      text: 'Ya hay una actualización del sitio en curso. Si en unos minutos no ves tu último cambio, vuelve a pulsar Publicar para reintentar.',
+    };
+  }
   if (status === 'failed') {
     return {
       tone: 'error',

@@ -4,6 +4,7 @@ import {
   ComparisonOperator,
   type IAlarm,
   type IMetric,
+  Metric,
   TreatMissingData,
 } from 'aws-cdk-lib/aws-cloudwatch';
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
@@ -23,7 +24,8 @@ import type { DeployEnv } from './config.js';
  * Servicios nuevos (el dueño está aprendiendo AWS):
  * - CloudWatch Alarms: vigilan una métrica (p. ej. errores de una Lambda) y cambian a ALARM cuando
  *   cruza un umbral. Cuestan ~USD 0.10 por alarma al mes; las primeras 10 son gratis en la capa
- *   gratuita (aquí hay 17: 15 de la API y 2 de MediaVariants, errores y throttles; ~USD 0.70 al mes).
+ *   gratuita (aquí hay 17: 15 de la API y 2 de MediaVariants, errores y throttles; en AWS real se
+ *   suma la de builds fallidos del sitio: 18). Precios: verifícalos en la página de CloudWatch.
  * - Metric filters: leen los logs de un LogGroup y cuentan las líneas que coinciden con un patrón;
  *   el conteo se publica como métrica personalizada (namespace `Canteras`). El filtro es gratis; la
  *   métrica personalizada cuesta ~USD 0.30 al mes cada una (2 métricas).
@@ -108,6 +110,11 @@ export interface ObservabilityStackProps extends StackProps {
   quotesCreateLogGroup: ILogGroup;
   /** Correo ya validado con `parseAlertEmail`. */
   alertEmail?: string;
+  /**
+   * Nombre del proyecto de CodeBuild que reconstruye el sitio (solo AWS real; con el emulador no
+   * existe). Llega como texto: no crea dependencia con el stack del proyecto.
+   */
+  siteBuildProjectName?: string;
 }
 
 export class ObservabilityStack extends Stack {
@@ -253,6 +260,26 @@ export class ObservabilityStack extends Stack {
       RATE_LIMITED_THRESHOLD,
       atLeast,
     );
+
+    // g. Builds fallidos del sitio (error o plazo agotado). Sin ella, un build roto solo se vería en
+    // los logs: la publicación responde `requested` antes de que el build termine. Métrica y
+    // dimensión: https://docs.aws.amazon.com/codebuild/latest/userguide/cloudwatch_metrics-codebuild.html
+    // Un StartBuild rechazado no cuenta aquí (el build no llegó a existir).
+    if (props.siteBuildProjectName !== undefined) {
+      addAlarm(
+        'SiteBuildFailed',
+        `${prefix}-site-build-failed`,
+        new Metric({
+          namespace: 'AWS/CodeBuild',
+          metricName: 'FailedBuilds',
+          dimensionsMap: { ProjectName: props.siteBuildProjectName },
+          period: five,
+          statistic: 'Sum',
+        }),
+        1,
+        atLeast,
+      );
+    }
 
     // AWS Budgets: es un servicio GLOBAL de la cuenta (no pertenece a este stack ni a una región) y
     // los nombres son únicos por cuenta, por eso llevan el entorno. La cuenta real y estos

@@ -51,7 +51,7 @@ class FakeInvalidator implements Invalidator {
   }
 }
 
-const TOKEN_CENTINELA = 'github_pat_CENTINELA_NO_DEBE_SALIR';
+const RAW_SENTINEL = 'MENSAJE_CRUDO_CENTINELA_NO_DEBE_SALIR';
 
 class FakeRebuilder implements SiteRebuilder {
   readonly calls: { version: string; requestId: string }[] = [];
@@ -687,7 +687,8 @@ describe('reconstrucción del sitio al publicar', () => {
   });
 
   it.each([
-    ['failed', { status: 'failed', reason: 'http_403' } as RebuildOutcome, 'failed'],
+    ['failed', { status: 'failed', reason: 'access_denied' } as RebuildOutcome, 'failed'],
+    ['busy', { status: 'failed', reason: 'busy' } as RebuildOutcome, 'busy'],
     ['not_configured', { status: 'not_configured' } as RebuildOutcome, 'not_configured'],
   ])('«sin cambios» informa el resultado del rebuilder (%s)', async (_n, outcome, esperado) => {
     const { rebuilder, publish } = setup();
@@ -738,25 +739,48 @@ describe('reconstrucción del sitio al publicar', () => {
 
   it('si el rebuilder LANZA: 200 con rebuild failed y se registra solo un código', async () => {
     const { rebuilder, lines, publish } = setup();
-    rebuilder.error = new Error(`fallo con ${TOKEN_CENTINELA}`);
+    rebuilder.error = new Error(`fallo con ${RAW_SENTINEL}`);
     const r = await publish();
     expect(r.status).toBe(200);
     expect(r.json).toMatchObject({ changed: true, version: 'v0001', rebuild: 'failed' });
     const todo = lines.join('\n');
     expect(todo).toContain('site_rebuild_failed');
-    expect(todo).not.toContain(TOKEN_CENTINELA);
-    expect(r.text).not.toContain(TOKEN_CENTINELA);
+    expect(todo).not.toContain(RAW_SENTINEL);
+    expect(r.text).not.toContain(RAW_SENTINEL);
   });
 
   it('si el rebuilder informa failed: 200 con rebuild failed y el motivo SOLO en el log', async () => {
     const { rebuilder, lines, publish } = setup();
-    rebuilder.outcome = { status: 'failed', reason: 'http_403' };
+    rebuilder.outcome = { status: 'failed', reason: 'access_denied' };
     const r = await publish();
     expect(r.status).toBe(200);
     expect(r.json.rebuild).toBe('failed');
-    expect(r.text).not.toContain('http_403');
+    expect(r.text).not.toContain('access_denied');
     const linea = lines.map((l) => JSON.parse(l)).find((l) => l.msg === 'site_rebuild_failed');
-    expect(linea).toMatchObject({ version: 'v0001', requestId: 'req-1', reason: 'http_403' });
+    expect(linea).toMatchObject({
+      version: 'v0001',
+      requestId: 'req-1',
+      reason: 'access_denied',
+    });
+  });
+
+  it('con otro build en curso responde busy (200) al publicar y al revertir', async () => {
+    const { rebuilder, lines, call } = await conDosVersiones();
+    rebuilder.outcome = { status: 'failed', reason: 'busy' };
+    const r = await call({ method: 'POST', path: '/admin/publications/v0001/revert' });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ changed: true, version: 'v0003', rebuild: 'busy' });
+    const line = lines.map((l) => JSON.parse(l)).find((l) => l.msg === 'site_rebuild_failed');
+    expect(line).toMatchObject({ version: 'v0003', reason: 'busy' });
+  });
+
+  it('si el rebuilder lanza, el motivo registrado es de la lista cerrada (unknown)', async () => {
+    const { rebuilder, lines, publish } = setup();
+    rebuilder.error = new Error(RAW_SENTINEL);
+    await publish();
+    const line = lines.map((l) => JSON.parse(l)).find((l) => l.msg === 'site_rebuild_failed');
+    expect(line).toMatchObject({ reason: 'unknown' });
+    expect(lines.join('\n')).not.toContain(RAW_SENTINEL);
   });
 
   it('sin configuración (Noop) responde not_configured', async () => {
@@ -779,13 +803,13 @@ describe('reconstrucción del sitio al publicar', () => {
     expect(rebuilder.calls).toEqual([]);
   });
 
-  it('el token (centinela) no aparece en logs, respuesta ni auditoría', async () => {
+  it('un fallo de reconstrucción no deja rastro en la auditoría', async () => {
     const { repo, rebuilder, lines, publish } = setup();
-    rebuilder.outcome = { status: 'failed', reason: 'http_401' };
+    rebuilder.outcome = { status: 'failed', reason: 'busy' };
     const r = await publish();
-    expect(lines.join('\n')).not.toContain(TOKEN_CENTINELA);
-    expect(r.text).not.toContain(TOKEN_CENTINELA);
-    expect(JSON.stringify(repo.audits)).not.toContain(TOKEN_CENTINELA);
+    expect(lines.join('\n')).not.toContain(RAW_SENTINEL);
+    expect(r.text).not.toContain(RAW_SENTINEL);
+    expect(JSON.stringify(repo.audits)).not.toContain(RAW_SENTINEL);
     expect(JSON.stringify(repo.audits)).not.toContain('rebuild');
   });
 });

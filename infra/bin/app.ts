@@ -1,10 +1,12 @@
+import { rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
 import { App, Tags } from 'aws-cdk-lib';
 import { AdminSiteStack } from '../lib/admin-site-stack.js';
 import { ApiStack } from '../lib/api-stack.js';
 import { AuthStack } from '../lib/auth-stack.js';
 import { parseSiteDistributionId } from '../lib/cdn-grant.js';
-import { CiStack } from '../lib/ci-stack.js';
-import { resolveEnv } from '../lib/config.js';
+import { resolveEnv, siteBuildProjectName } from '../lib/config.js';
 import { DataStack } from '../lib/data-stack.js';
 import {
   MediaStack,
@@ -18,6 +20,8 @@ import {
 } from '../lib/observability-stack.js';
 import { PublishStack } from '../lib/publish-stack.js';
 import { validateAllowedOrigins } from '../lib/origins.js';
+import { SiteBuildStack } from '../lib/site-build-stack.js';
+import { SKIP_SITE_SOURCE_CONTEXT, createSiteSourceZip } from '../lib/site-source.js';
 import { SiteStack } from '../lib/site-stack.js';
 
 const deploy = resolveEnv();
@@ -34,11 +38,11 @@ const env = deploy.account
 //   Paso A (no dependen de nadie): `site` (anota la salida `DistributionId` y el dominio
 //     `*.cloudfront.net`), `admin-site`, `data`, `auth`.
 //   Paso B (con SITE_DISTRIBUTION_ID, SITE_ORIGINS y ADMIN_ORIGINS ya conocidos): `publish`,
-//     `media`, `api` y, al final, `observability`.
+//     `media`, `api`, `site-build` (solo AWS real) y, al final, `observability`.
 // `site` NO referencia a media/publish: los importa por nombre fijo (`lib/bucket-names.ts`), así que
 // no hay ciclos ni `Fn::ImportValue`. Sin SITE_DISTRIBUTION_ID, media/publish se sintetizan sin
 // permiso para CloudFront (falla cerrado: las fotos y el catálogo darían 403) y avisan.
-new SiteStack(app, `canteras-site-${deploy.name}`, { env, deploy });
+const site = new SiteStack(app, `canteras-site-${deploy.name}`, { env, deploy });
 new AdminSiteStack(app, `canteras-admin-site-${deploy.name}`, {
   env,
   deploy,
@@ -82,23 +86,10 @@ const turnstileSecretParam = (process.env['TURNSTILE_SECRET_PARAM'] ?? '').trim(
 // esa distribución lee) y la API (invalidar caché al publicar). Un id con formato inválido LANZA.
 const siteDistributionId = parseSiteDistributionId(process.env['SITE_DISTRIBUTION_ID']);
 
-// Repositorio de GitHub (OIDC y reconstrucción del sitio). Los IDs numéricos salen de
-// `gh api repos/<dueño>/<repo>`. Una sola definición: el CiStack confía en él y la API lo usa para
-// pedir la reconstrucción, así que no pueden desincronizarse.
-const github = {
-  owner: 'GeoHdezAnd',
-  ownerId: '154252360',
-  repo: 'stone-store',
-  repoId: '1461883588',
-};
-
-// Reconstrucción del sitio al publicar: nombre del parámetro SSM (SecureString) con el token de
-// GitHub (PAT de un solo repo con `Actions: write`), que el dueño crea a mano. Sin él no se pasa la
-// prop y la publicación responde `rebuild: 'not_configured'`. Con emulador se ignora (ver ApiStack).
-// El workflow y la rama tienen valor por defecto; se validan en ApiStack.
-const siteRebuildTokenParam = (process.env['SITE_REBUILD_TOKEN_PARAM'] ?? '').trim();
-const siteRebuildWorkflow = (process.env['SITE_REBUILD_WORKFLOW'] ?? '').trim() || 'site-build.yml';
-const siteRebuildRef = (process.env['SITE_REBUILD_REF'] ?? '').trim() || 'main';
+// Reconstrucción del sitio al publicar con CodeBuild: SOLO en AWS real (Floci no lo tiene). La API
+// recibe el nombre FIJO del proyecto, así no depende de su stack. Sin variable que activarlo: un
+// redespliegue no puede desconectarlo por olvido.
+const siteBuildProject = deploy.emulated ? undefined : siteBuildProjectName(deploy.name);
 
 // Fotos del catálogo: bucket privado al que el dashboard sube con URL prefirmada.
 // Variantes de imagen (fase 6.3): la Lambda `MediaVariants` vive en este stack. El binario nativo de
@@ -151,16 +142,7 @@ const api = new ApiStack(app, `canteras-api-${deploy.name}`, {
   ...(siteOrigins.length === 0 ? {} : { siteOrigins }),
   ...(adminBaseUrl === '' ? {} : { adminBaseUrl }),
   ...(turnstileSecretParam === '' ? {} : { turnstileSecretParam }),
-  ...(siteRebuildTokenParam === ''
-    ? {}
-    : {
-        siteRebuild: {
-          tokenParam: siteRebuildTokenParam,
-          repository: `${github.owner}/${github.repo}`,
-          workflowFile: siteRebuildWorkflow,
-          ref: siteRebuildRef,
-        },
-      }),
+  ...(siteBuildProject === undefined ? {} : { siteBuildProjectName: siteBuildProject }),
   tables: {
     stones: data.stones,
     projects: data.projects,
@@ -179,6 +161,32 @@ const api = new ApiStack(app, `canteras-api-${deploy.name}`, {
   allowedOrigins,
 });
 
+// Proyecto de CodeBuild que reconstruye el sitio (apilado DESPUÉS de Site y Api: toma el bucket y
+// la distribución del primero y la URL de la segunda; nadie depende de él).
+// Clave de SITIO de Turnstile (pública) en PUBLIC_TURNSTILE_SITE_KEY, la misma variable del build.
+// El código sale de `git archive HEAD` y exige el árbol limpio; para sintetizar durante el
+// desarrollo existe `-c skipSiteSource=true` (NO usar para desplegar).
+if (siteBuildProject !== undefined) {
+  const turnstileSiteKey = (process.env['PUBLIC_TURNSTILE_SITE_KEY'] ?? '').trim();
+  const sourceZipPath = flag(app.node.tryGetContext(SKIP_SITE_SOURCE_CONTEXT))
+    ? undefined
+    : createSiteSourceZip({ repoRoot: join(import.meta.dirname, '..', '..') });
+  new SiteBuildStack(app, siteBuildProject, {
+    env,
+    deploy,
+    siteBucket: site.site.bucket,
+    distribution: site.site.distribution,
+    apiUrl: api.httpApi.apiEndpoint,
+    ...(turnstileSiteKey === '' ? {} : { turnstileSiteKey }),
+    ...(sourceZipPath === undefined ? {} : { sourceZipPath }),
+  });
+  // El asset ya se copió a `cdk.out` al crear el stack: el temporal sobra (salvo si el CLI pidió
+  // no copiar los assets).
+  if (sourceZipPath !== undefined && !app.node.tryGetContext('aws:cdk:disable-asset-staging')) {
+    rmSync(dirname(sourceZipPath), { recursive: true, force: true });
+  }
+}
+
 // Alarmas y presupuestos (apilado DESPUÉS de Api). Correo de alertas en ALERT_EMAIL (se valida; nunca
 // va en el repo). Fuera del emulador es obligatorio, pero para que `cdk synth` de los demás stacks no
 // lo exija, sin él este stack simplemente no se instancia (aviso por stderr). Para desplegarlo:
@@ -193,23 +201,13 @@ if (alertEmail !== undefined || deploy.emulated) {
     functions: { ...api.observedFunctions, MediaVariants: media.variantsFunction },
     quotesCreateLogGroup: api.quotesCreateLogGroup,
     ...(alertEmail === undefined ? {} : { alertEmail }),
+    ...(siteBuildProject === undefined ? {} : { siteBuildProjectName: siteBuildProject }),
   });
 } else {
   console.error(
     `canteras-observability-${deploy.name} omitido: define ${ALERT_EMAIL_ENV} para incluirlo.`,
   );
 }
-
-// Identidad de CI/CD (OIDC de GitHub). Con `SITE_DISTRIBUTION_ID` crea además `SiteRebuildRole`
-// (reconstrucción del sitio al publicar); sin él no se crea (falla cerrado).
-// AWS permite un solo proveedor OIDC de GitHub por cuenta: si más adelante hay un CiStack de
-// `prod` en la misma cuenta, pásale `existingOidcProviderArn` para no crear un segundo proveedor.
-new CiStack(app, `canteras-ci-${deploy.name}`, {
-  env,
-  deploy,
-  github,
-  ...(siteDistributionId === undefined ? {} : { siteDistributionId }),
-});
 
 // Convención de etiquetas (CLAUDE.md 9.1): se aplican a todos los stacks.
 Tags.of(app).add('Project', 'canteras-naturales');

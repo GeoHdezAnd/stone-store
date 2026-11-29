@@ -49,8 +49,17 @@ jobs:
       - name: Pruebas
         run: npm test
 
+      # Los frontends no llevan pruebas (CLAUDE.md 10): construirlos es su verificación en CI. Sin
+      # CATALOG_URL el sitio se construye con el catálogo de ejemplo de `content/`.
+      - name: Construir el dashboard
+        run: npm run build -w @canteras/admin
+
+      - name: Construir el sitio
+        run: npm run build -w @canteras/web
+
       # Sin AWS_ENDPOINT_URL ni credenciales: solo verifica que los stacks sinteticen.
-      # `skipSharpCheck`: el CI no empaqueta el binario de sharp (necesita red); NUNCA se despliega así.
+      # `skipSharpCheck`: el CI no empaqueta el binario de sharp (necesita red). `skipSiteSource`: no
+      # empaqueta el código del sitio para CodeBuild. Con cualquiera de las dos NUNCA se despliega.
       - name: Sintetizar la infraestructura
         working-directory: infra
-        run: npx cdk synth --quiet -c skipSharpCheck=true
+        run: npx cdk synth --quiet -c skipSharpCheck=true -c skipSiteSource=true

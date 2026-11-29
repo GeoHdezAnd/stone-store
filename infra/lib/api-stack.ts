@@ -110,57 +110,107 @@ export interface ApiStackProps extends StackProps {
    */
   readonly turnstileSecretParam?: string;
   /**
-   * Reconstrucción del sitio al publicar (CLAUDE.md 5.2): `AdminPublish` dispara un workflow de
-   * GitHub Actions con un token guardado en SSM. Opcional: sin ella (y con emulador) la publicación
-   * funciona igual y responde `rebuild: 'not_configured'`. El token NUNCA va en el entorno: solo el
-   * NOMBRE del parámetro SSM (SecureString), que el dueño crea a mano.
+   * Proyecto de CodeBuild que reconstruye el sitio al publicar (CLAUDE.md 5.2; lo crea
+   * `SiteBuildStack`). Opcional: sin él (y con emulador) la publicación funciona igual y responde
+   * `rebuild: 'not_configured'`. Llega como NOMBRE: así la API no depende de ese stack.
    */
-  readonly siteRebuild?: SiteRebuildProps;
+  readonly siteBuildProjectName?: string;
 }
 
-export interface SiteRebuildProps {
-  /** Nombre (`/ruta/nombre`) del parámetro SSM SecureString con el token de GitHub. */
-  tokenParam: string;
-  /** `<dueño>/<repositorio>` que contiene el workflow. */
-  repository: string;
-  /** Archivo del workflow, p. ej. `site-build.yml`. */
-  workflowFile: string;
-  /** Rama donde corre el workflow (por defecto `main`). */
-  ref?: string;
-}
+// Mismo criterio que `services/api/src/admin-publish/site-rebuild.ts` (infra no importa runtime).
+const CODEBUILD_PROJECT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,149}$/;
 
-// (Mismos criterios que `services/api/src/admin-publish/site-rebuild.ts`; infra no importa runtime.)
-const REBUILD_REPOSITORY_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
-const REBUILD_WORKFLOW_RE = /^[A-Za-z0-9._-]+\.ya?ml$/;
-const REBUILD_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
-
-/** Valida la configuración de reconstrucción y devuelve la rama efectiva. */
-function validateSiteRebuild(rebuild: SiteRebuildProps): Required<SiteRebuildProps> {
-  const ref = rebuild.ref ?? 'main';
-  const dots = (v: string): boolean => v.includes('..');
-  if (rebuild.tokenParam.length > 1011 || !SSM_PARAM_NAME_RE.test(rebuild.tokenParam)) {
-    throw new Error(
-      'SITE_REBUILD_TOKEN_PARAM no es un nombre de parámetro SSM válido para la reconstrucción del sitio: usa /ruta/nombre, sin comodines.',
-    );
-  }
-  if (
-    !REBUILD_REPOSITORY_RE.test(rebuild.repository) ||
-    rebuild.repository.split('/').some((x) => x === '.' || x === '..')
-  ) {
-    throw new Error(
-      'SITE_REBUILD_REPOSITORY (reconstrucción del sitio) debe ser <dueño>/<repositorio>.',
-    );
-  }
-  if (!REBUILD_WORKFLOW_RE.test(rebuild.workflowFile) || dots(rebuild.workflowFile)) {
-    throw new Error(
-      'SITE_REBUILD_WORKFLOW (reconstrucción del sitio) debe ser un archivo .yml o .yaml.',
-    );
-  }
-  if (!REBUILD_REF_RE.test(ref) || dots(ref)) {
-    throw new Error('SITE_REBUILD_REF (reconstrucción del sitio) no es una rama válida.');
-  }
-  return { ...rebuild, ref };
-}
+/**
+ * Defensa en profundidad contra un StartBuild con overrides (cambiarían qué se ejecuta con el rol
+ * del proyecto, o su costo). La Lambda solo manda `projectName` e `idempotencyToken`.
+ *
+ * La lista son las claves `codebuild:` que la referencia de IAM da para `codebuild:StartBuild`, sin
+ * las que llevan una variable en el nombre (`…/${name}.value`, `…/${sourceIdentifier}.…`,
+ * `…/${artifactIdentifier}.…`): no se pueden escribir sin un nombre concreto (sus claves sin
+ * variable sí están). `aws:ResourceTag/…` NUNCA va aquí: existe siempre que el proyecto tenga
+ * etiquetas y negaría la llamada legítima.
+ *
+ * ESTA DEFENSA NO ES COMPLETA. La referencia no tiene clave con nombre que corresponda a estos
+ * parámetros de StartBuild, así que NO se pueden negar por condición: `sourceVersion`,
+ * `sourceTypeOverride`, `secondarySourcesVersionOverride`, `debugSessionEnabled`,
+ * `timeoutInMinutesOverride`, `queuedTimeoutInMinutesOverride`, `hostKernelOverride`,
+ * `gitCloneDepthOverride`, `gitSubmodulesConfigOverride` y `reportBuildStatusOverride`.
+ *
+ * Fuentes:
+ * - Claves: fila `StartBuild` de
+ *   https://docs.aws.amazon.com/service-authorization/latest/reference/list_codebuild.html
+ *   (filtran por «the API corresponding argument value»).
+ * - `Null: "false"` aplica solo si la clave EXISTE en la petición, así que un StartBuild sin
+ *   overrides no la activa:
+ *   https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_condition_operators.html
+ * - AWS documenta este patrón con `codebuild:source.buildspec`:
+ *   https://docs.aws.amazon.com/codebuild/latest/userguide/action-context-keys.html
+ *
+ * SIN VERIFICAR (smoke test de AWS real): qué clave rellena cada override (salvo `buildspec`, y
+ * las variables de entorno, que salen en un ejemplo de StartBuild), si una clave «padre» aparece al
+ * cambiar un subcampo, y que NINGUNA se rellene desde la configuración del proyecto. Si alguna lo
+ * hiciera, también negaría la llamada legítima: la reconstrucción respondería `access_denied`
+ * (falla cerrado; la publicación se guarda) y habría que quitar esa clave.
+ *
+ * Cada clave va en SU sentencia (varias en un bloque se combinan con AND). El recurso es `*`: más
+ * estricto, y necesario por tamaño (las políticas inline de un rol suman como máximo 10 240
+ * caracteres: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html).
+ */
+const START_BUILD_OVERRIDE_KEYS = [
+  'codebuild:artifacts',
+  'codebuild:artifacts.bucketOwnerAccess',
+  'codebuild:artifacts.encryptionDisabled',
+  'codebuild:artifacts.location',
+  'codebuild:autoRetryLimit',
+  'codebuild:cache',
+  'codebuild:cache.location',
+  'codebuild:cache.modes',
+  'codebuild:cache.type',
+  'codebuild:encryptionKey',
+  'codebuild:environment',
+  'codebuild:environment.certificate',
+  'codebuild:environment.computeType',
+  'codebuild:environment.environmentVariables',
+  'codebuild:environment.environmentVariables.name',
+  'codebuild:environment.environmentVariables.value',
+  'codebuild:environment.fleet.fleetArn',
+  'codebuild:environment.image',
+  'codebuild:environment.imagePullCredentialsType',
+  'codebuild:environment.privilegedMode',
+  'codebuild:environment.registryCredential',
+  'codebuild:environment.registryCredential.credential',
+  'codebuild:environment.registryCredential.credentialProvider',
+  'codebuild:environment.type',
+  'codebuild:logsConfig',
+  'codebuild:logsConfig.s3Logs',
+  'codebuild:logsConfig.s3Logs.bucketOwnerAccess',
+  'codebuild:logsConfig.s3Logs.encryptionDisabled',
+  'codebuild:logsConfig.s3Logs.location',
+  'codebuild:logsConfig.s3Logs.status',
+  'codebuild:secondaryArtifacts',
+  'codebuild:secondaryArtifacts.artifactIdentifier',
+  'codebuild:secondaryArtifacts.bucketOwnerAccess',
+  'codebuild:secondaryArtifacts.encryptionDisabled',
+  'codebuild:secondaryArtifacts.location',
+  'codebuild:secondarySources',
+  'codebuild:secondarySources.auth.resource',
+  'codebuild:secondarySources.auth.type',
+  'codebuild:secondarySources.buildStatusConfig.context',
+  'codebuild:secondarySources.buildStatusConfig.targetUrl',
+  'codebuild:secondarySources.buildspec',
+  'codebuild:secondarySources.insecureSsl',
+  'codebuild:secondarySources.location',
+  'codebuild:secondarySources.sourceIdentifier',
+  'codebuild:serviceRole',
+  'codebuild:source',
+  'codebuild:source.auth.resource',
+  'codebuild:source.auth.type',
+  'codebuild:source.buildStatusConfig.context',
+  'codebuild:source.buildStatusConfig.targetUrl',
+  'codebuild:source.buildspec',
+  'codebuild:source.insecureSsl',
+  'codebuild:source.location',
+] as const;
 
 // Identidad de SES concreta (sin comodines).
 const SES_IDENTITY_ARN_RE = /^arn:aws:ses:[a-z0-9-]+:\d{12}:identity\/[A-Za-z0-9._@+-]+$/;
@@ -273,7 +323,7 @@ export class ApiStack extends Stack {
       siteOrigins,
       adminBaseUrl,
       turnstileSecretParam,
-      siteRebuild,
+      siteBuildProjectName,
       ...stackProps
     } = props;
     super(scope, id, stackProps);
@@ -300,24 +350,13 @@ export class ApiStack extends Stack {
         'TURNSTILE_SECRET_PARAM no es un nombre de parámetro SSM válido: usa /ruta/nombre, sin comodines.',
       );
     }
-    // Se valida SIEMPRE (también con emulador) para que un error de configuración no pase desapercibido.
-    const rebuildConfig = siteRebuild === undefined ? undefined : validateSiteRebuild(siteRebuild);
-    if (rebuildConfig !== undefined) {
-      // FALLA CERRADO. `site-build.yml` y su environment están fijos a `dev`: en otro entorno la
-      // Lambda dispararía el workflow de dev (y el rol de rebuild de ese entorno no coincidiría).
-      // Cuando exista un workflow de prod, se parametrizará.
-      if (deploy.name !== 'dev') {
-        throw new Error(
-          'La reconstrucción automática del sitio solo está definida para dev; falta el workflow y el environment de prod.',
-        );
-      }
-      // Sin la distribución no se crea `SiteRebuildRole` (ver `CiStack`) y el workflow fallaría
-      // sin que el dueño se entere mientras la API responde `requested`.
-      if (!deploy.emulated && (siteDistributionId === undefined || siteDistributionId === '')) {
-        throw new Error(
-          'La reconstrucción automática del sitio exige SITE_DISTRIBUTION_ID: sin él no existe el rol de CI que sube el sitio.',
-        );
-      }
+    // Se valida SIEMPRE (también con emulador) para que un error de configuración no pase
+    // desapercibido. Sin comodines: el nombre termina en el ARN de una política.
+    if (
+      siteBuildProjectName !== undefined &&
+      !CODEBUILD_PROJECT_NAME_RE.test(siteBuildProjectName)
+    ) {
+      throw new Error('El nombre del proyecto de CodeBuild del sitio no es válido.');
     }
     const adminBase = adminBaseUrl === undefined ? undefined : validateAdminBaseUrl(adminBaseUrl);
 
@@ -542,29 +581,34 @@ export class ApiStack extends Stack {
     if (siteDistributionId !== undefined && siteDistributionId !== '') {
       adminPublish.addEnvironment('SITE_DISTRIBUTION_ID', siteDistributionId);
     }
-    // Reconstrucción del sitio: SOLO fuera del emulador (allí no hay GitHub ni SSM real). La Lambda
-    // lee el token con `ssm:GetParameter` sobre el ARN EXACTO del parámetro (sin comodines). No se da
-    // `kms:Decrypt` mientras el parámetro use la clave administrada `aws/ssm` (su política de clave ya
-    // permite el descifrado a quien pueda leer el parámetro vía SSM); si algún día se usa una clave
-    // propia (CMK), habrá que añadir `kms:Decrypt` sobre ESA clave.
-    if (rebuildConfig !== undefined && !deploy.emulated) {
-      adminPublish.addEnvironment('SITE_REBUILD_TOKEN_PARAM', rebuildConfig.tokenParam);
-      adminPublish.addEnvironment('SITE_REBUILD_REPOSITORY', rebuildConfig.repository);
-      adminPublish.addEnvironment('SITE_REBUILD_WORKFLOW', rebuildConfig.workflowFile);
-      adminPublish.addEnvironment('SITE_REBUILD_REF', rebuildConfig.ref);
+    // Reconstrucción del sitio: SOLO fuera del emulador (allí no hay CodeBuild). Un único permiso,
+    // `codebuild:StartBuild` sobre el ARN EXACTO del proyecto, y SIN `iam:PassRole` (así no puede
+    // cambiar el rol del build). Aun así, quien pueda llamar StartBuild con overrides podría usar el
+    // rol del proyecto: por eso las sentencias Deny de abajo.
+    if (siteBuildProjectName !== undefined && !deploy.emulated) {
+      adminPublish.addEnvironment('SITE_REBUILD_PROJECT', siteBuildProjectName);
+      const projectArn = this.formatArn({
+        service: 'codebuild',
+        resource: 'project',
+        resourceName: siteBuildProjectName,
+      });
       adminPublish.addToRolePolicy(
         new PolicyStatement({
           effect: Effect.ALLOW,
-          actions: ['ssm:GetParameter'],
-          resources: [
-            this.formatArn({
-              service: 'ssm',
-              resource: 'parameter',
-              resourceName: rebuildConfig.tokenParam.slice(1),
-            }),
-          ],
+          actions: ['codebuild:StartBuild'],
+          resources: [projectArn],
         }),
       );
+      for (const key of START_BUILD_OVERRIDE_KEYS) {
+        adminPublish.addToRolePolicy(
+          new PolicyStatement({
+            effect: Effect.DENY,
+            actions: ['codebuild:StartBuild'],
+            resources: ['*'],
+            conditions: { Null: { [key]: 'false' } },
+          }),
+        );
+      }
     }
     adminPublish.addToRolePolicy(
       new PolicyStatement({

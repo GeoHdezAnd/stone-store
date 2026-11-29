@@ -1,22 +1,16 @@
 import type { PublishTables } from './repository';
-import { isValidRef, isValidRepository, isValidWorkflowFile } from './site-rebuild';
-
-/** Datos para pedir la reconstrucción del sitio a GitHub Actions. */
-export interface SiteRebuildConfig {
-  /** Nombre del parámetro SSM (SecureString) con el token de GitHub. */
-  tokenParam: string;
-  repository: string;
-  workflowFile: string;
-  ref: string;
-}
+import { isValidProjectName } from './site-rebuild';
 
 export interface PublishConfig {
   tables: PublishTables;
   bucket: string;
   /** Sin valor = no se invalida CloudFront (`NoopInvalidator`). */
   siteDistributionId: string | undefined;
-  /** Sin valor (faltan variables, hay alguna mal formada o es emulador) = `NoopRebuilder`. */
-  siteRebuild: SiteRebuildConfig | undefined;
+  /**
+   * Proyecto de CodeBuild que reconstruye el sitio. Sin valor (falta la variable, está mal formada
+   * o es emulador) = `NoopRebuilder`.
+   */
+  siteRebuildProject: string | undefined;
 }
 
 function required(env: Record<string, string | undefined>, name: string): string {
@@ -27,17 +21,12 @@ function required(env: Record<string, string | undefined>, name: string): string
   return value;
 }
 
-function loadSiteRebuild(env: Record<string, string | undefined>): SiteRebuildConfig | undefined {
-  const tokenParam = env['SITE_REBUILD_TOKEN_PARAM'];
-  const repository = env['SITE_REBUILD_REPOSITORY'];
-  const workflowFile = env['SITE_REBUILD_WORKFLOW'];
-  const ref = env['SITE_REBUILD_REF'];
-  // Parcial o mal formada: no se dispara (la publicación sigue funcionando y avisa not_configured).
-  if (!tokenParam || !repository || !workflowFile || !ref) return undefined;
-  if (!isValidRepository(repository) || !isValidWorkflowFile(workflowFile) || !isValidRef(ref)) {
-    return undefined;
-  }
-  return { tokenParam, repository, workflowFile, ref };
+function loadSiteRebuildProject(env: Record<string, string | undefined>): string | undefined {
+  // El emulador no tiene CodeBuild: aunque llegue la variable, no se dispara nada.
+  if (env['AWS_ENDPOINT_URL']) return undefined;
+  const name = env['SITE_REBUILD_PROJECT'];
+  // Mal formado: no se dispara (la publicación sigue funcionando y avisa not_configured).
+  return name !== undefined && isValidProjectName(name) ? name : undefined;
 }
 
 /** Lee las variables de entorno; si falta alguna obligatoria lanza un error claro. */
@@ -57,6 +46,6 @@ export function loadConfig(env: Record<string, string | undefined>): PublishConf
     bucket: required(env, 'PUBLISH_BUCKET'),
     siteDistributionId:
       distribution === undefined || distribution === '' ? undefined : distribution,
-    siteRebuild: loadSiteRebuild(env),
+    siteRebuildProject: loadSiteRebuildProject(env),
   };
 }

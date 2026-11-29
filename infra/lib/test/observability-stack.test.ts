@@ -27,10 +27,17 @@ interface BuildOptions {
   name?: 'dev' | 'prod';
   /** Incluye la Lambda `MediaVariants` (del MediaStack) entre las funciones observadas. */
   withMediaVariants?: boolean;
+  siteBuildProjectName?: string;
 }
 
 function build(opts: BuildOptions = {}): { template: Template; stack: ObservabilityStack } {
-  const { emulated = false, alertEmail, name = 'dev', withMediaVariants = false } = opts;
+  const {
+    emulated = false,
+    alertEmail,
+    name = 'dev',
+    withMediaVariants = false,
+    siteBuildProjectName,
+  } = opts;
   const app = new App({ context: { 'aws:cdk:bundling-stacks': [] } });
   const deploy = { name, account: undefined, region: 'us-east-1', emulated } as const;
   const auth = new AuthStack(app, 'Auth', { deploy });
@@ -71,6 +78,7 @@ function build(opts: BuildOptions = {}): { template: Template; stack: Observabil
       : api.observedFunctions,
     quotesCreateLogGroup: api.quotesCreateLogGroup,
     ...(alertEmail === undefined ? {} : { alertEmail }),
+    ...(siteBuildProjectName === undefined ? {} : { siteBuildProjectName }),
   });
   Tags.of(app).add('Project', 'canteras-naturales');
   Tags.of(app).add('Env', name);
@@ -417,5 +425,38 @@ describe('ObservabilityStack: Lambda de variantes de imagen (fase 6.3)', () => {
       'AWS::CloudWatch::Alarm',
     );
     expect(Object.keys(con)).toHaveLength(Object.keys(sin).length + 2);
+  });
+});
+
+describe('ObservabilityStack: builds fallidos del sitio', () => {
+  const codeBuildAlarms = (template: Template) =>
+    Object.values(template.findResources('AWS::CloudWatch::Alarm')).filter(
+      (a) => a.Properties.Namespace === 'AWS/CodeBuild',
+    );
+
+  it('sin proyecto no hay alarma de CodeBuild', () => {
+    expect(codeBuildAlarms(build({ alertEmail: EMAIL }).template)).toEqual([]);
+  });
+
+  it('con proyecto: FailedBuilds de ESE proyecto (Sum >= 1 en 5 min) hacia el tema de alertas', () => {
+    const { template } = build({
+      alertEmail: EMAIL,
+      siteBuildProjectName: 'canteras-site-build-dev',
+    });
+    expect(codeBuildAlarms(template)).toHaveLength(1);
+    template.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      AlarmName: 'canteras-dev-site-build-failed',
+      Namespace: 'AWS/CodeBuild',
+      MetricName: 'FailedBuilds',
+      Dimensions: [{ Name: 'ProjectName', Value: 'canteras-site-build-dev' }],
+      Statistic: 'Sum',
+      Period: 300,
+      EvaluationPeriods: 1,
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      TreatMissingData: 'notBreaching',
+      AlarmActions: ACCION_SNS,
+      OKActions: ACCION_SNS,
+    });
   });
 });

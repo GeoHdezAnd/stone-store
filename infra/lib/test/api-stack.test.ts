@@ -29,7 +29,7 @@ interface BuildOptions {
   siteOrigins?: string[];
   adminBaseUrl?: string;
   turnstileSecretParam?: string;
-  siteRebuild?: { tokenParam: string; repository: string; workflowFile: string; ref?: string };
+  siteBuildProjectName?: string;
 }
 
 function build(opts: BuildOptions = {}): {
@@ -49,7 +49,7 @@ function build(opts: BuildOptions = {}): {
     siteOrigins,
     adminBaseUrl,
     turnstileSecretParam,
-    siteRebuild,
+    siteBuildProjectName,
   } = opts;
   // Se omite el bundling con esbuild para que la síntesis sea rápida; el synth real de
   // `cdk synth` sí empaqueta.
@@ -88,7 +88,7 @@ function build(opts: BuildOptions = {}): {
     ...(siteOrigins ? { siteOrigins } : {}),
     ...(adminBaseUrl ? { adminBaseUrl } : {}),
     ...(turnstileSecretParam ? { turnstileSecretParam } : {}),
-    ...(siteRebuild ? { siteRebuild } : {}),
+    ...(siteBuildProjectName === undefined ? {} : { siteBuildProjectName }),
     ...(siteDistributionId ? { siteDistributionId } : {}),
     ...(sesIdentityArn ? { sesIdentityArn } : {}),
     ...(sesRecipientIdentityArns ? { sesRecipientIdentityArns } : {}),
@@ -2253,7 +2253,7 @@ describe('ApiStack: Lambda QuotesCreate (ruta pública)', () => {
         {},
         { turnstileSecretParam: PARAM },
         { emulated: true },
-        { siteRebuild: REBUILD, siteDistributionId: 'E1ABCDEF' },
+        { siteBuildProjectName: BUILD_PROJECT },
       ]) {
         const { stack } = build({ sesIdentityArn: IDENTIDAD, ...o });
         const t = Template.fromStack(stack);
@@ -2261,7 +2261,7 @@ describe('ApiStack: Lambda QuotesCreate (ruta pública)', () => {
           const vars = (fn.Properties.Environment?.Variables ?? {}) as Record<string, unknown>;
           for (const [k, v] of Object.entries(vars)) {
             // Son el NOMBRE de un parámetro SSM, no su valor.
-            if (k === 'TURNSTILE_SECRET_PARAM' || k === 'SITE_REBUILD_TOKEN_PARAM') continue;
+            if (k === 'TURNSTILE_SECRET_PARAM') continue;
             expect(k, `${id} ${k}`).not.toMatch(/PASSWORD|TOKEN|API_?KEY|PRIVATE|CREDENTIAL/i);
             expect(k, `${id} ${k}`).not.toMatch(/SECRET/i);
             expect(JSON.stringify(v), `${id} ${k}`).not.toMatch(/0x4AAAA|sk_live|AKIA[A-Z0-9]{12}/);
@@ -2656,156 +2656,210 @@ describe('ApiStack: Lambda AdminMetrics (resumen del dashboard, solo lectura)', 
 });
 
 // ---------------------------------------------------------------------------------------------
-// AdminPublish: reconstrucción del sitio vía GitHub Actions (token en SSM, solo AWS real).
+// AdminPublish: reconstrucción del sitio con CodeBuild (solo AWS real).
 // ---------------------------------------------------------------------------------------------
 
-const REBUILD = {
-  tokenParam: '/canteras/dev/github-dispatch-token',
-  repository: 'mi-dueno/mi-repo',
-  workflowFile: 'site-build.yml',
-} as const;
-const DIST_ID = 'E1ABCDEF';
-const PROD_ORIGINS = ['https://admin.ejemplo.mx'];
+const BUILD_PROJECT = 'canteras-site-build-dev';
+
+/**
+ * TODAS las claves `codebuild:` que la referencia de autorización de IAM lista para
+ * `codebuild:StartBuild`, salvo las que llevan una variable en el nombre (`…/${name}.value`), que no
+ * se pueden escribir sin un nombre concreto. Transcritas de la fila `StartBuild` de
+ * https://docs.aws.amazon.com/service-authorization/latest/reference/list_codebuild.html
+ * (consultada el 2026-11-28).
+ */
+const OVERRIDE_KEYS = [
+  'codebuild:artifacts',
+  'codebuild:artifacts.bucketOwnerAccess',
+  'codebuild:artifacts.encryptionDisabled',
+  'codebuild:artifacts.location',
+  'codebuild:autoRetryLimit',
+  'codebuild:cache',
+  'codebuild:cache.location',
+  'codebuild:cache.modes',
+  'codebuild:cache.type',
+  'codebuild:encryptionKey',
+  'codebuild:environment',
+  'codebuild:environment.certificate',
+  'codebuild:environment.computeType',
+  'codebuild:environment.environmentVariables',
+  'codebuild:environment.environmentVariables.name',
+  'codebuild:environment.environmentVariables.value',
+  'codebuild:environment.fleet.fleetArn',
+  'codebuild:environment.image',
+  'codebuild:environment.imagePullCredentialsType',
+  'codebuild:environment.privilegedMode',
+  'codebuild:environment.registryCredential',
+  'codebuild:environment.registryCredential.credential',
+  'codebuild:environment.registryCredential.credentialProvider',
+  'codebuild:environment.type',
+  'codebuild:logsConfig',
+  'codebuild:logsConfig.s3Logs',
+  'codebuild:logsConfig.s3Logs.bucketOwnerAccess',
+  'codebuild:logsConfig.s3Logs.encryptionDisabled',
+  'codebuild:logsConfig.s3Logs.location',
+  'codebuild:logsConfig.s3Logs.status',
+  'codebuild:secondaryArtifacts',
+  'codebuild:secondaryArtifacts.artifactIdentifier',
+  'codebuild:secondaryArtifacts.bucketOwnerAccess',
+  'codebuild:secondaryArtifacts.encryptionDisabled',
+  'codebuild:secondaryArtifacts.location',
+  'codebuild:secondarySources',
+  'codebuild:secondarySources.auth.resource',
+  'codebuild:secondarySources.auth.type',
+  'codebuild:secondarySources.buildStatusConfig.context',
+  'codebuild:secondarySources.buildStatusConfig.targetUrl',
+  'codebuild:secondarySources.buildspec',
+  'codebuild:secondarySources.insecureSsl',
+  'codebuild:secondarySources.location',
+  'codebuild:secondarySources.sourceIdentifier',
+  'codebuild:serviceRole',
+  'codebuild:source',
+  'codebuild:source.auth.resource',
+  'codebuild:source.auth.type',
+  'codebuild:source.buildStatusConfig.context',
+  'codebuild:source.buildStatusConfig.targetUrl',
+  'codebuild:source.buildspec',
+  'codebuild:source.insecureSsl',
+  'codebuild:source.location',
+];
 
 describe('ApiStack: AdminPublish reconstruye el sitio', () => {
   const varsPublish = (t: Template) =>
     t.findResources('AWS::Lambda::Function')[idFuncion(t, 'AdminPublish')]!.Properties.Environment
       .Variables as Record<string, unknown>;
-  const ssmDe = (t: Template, fn: string) =>
+  const codebuild = (t: Template, fn = 'AdminPublish') =>
     sentenciasDe(t, fn).filter((st) =>
-      lista(st['Action']).some((a) => String(a).startsWith('ssm:') || String(a).startsWith('kms:')),
+      lista(st['Action']).some((a) => String(a).startsWith('codebuild:')),
     );
+  const withProject = () => synth({ siteBuildProjectName: BUILD_PROJECT });
+  const isProjectArn = (resource: unknown) => {
+    const text = JSON.stringify(resource);
+    expect(lista(resource)).toHaveLength(1);
+    expect(text).toContain(':codebuild:');
+    expect(text).toMatch(/AWS::AccountId|\d{12}/);
+    expect(text).toContain(`:project/${BUILD_PROJECT}"`);
+    expect(text).not.toContain('*');
+  };
 
-  it('sin la prop: ninguna variable SITE_REBUILD_* y ningún permiso de SSM', () => {
+  it('sin la prop: ni variable ni permisos de CodeBuild', () => {
     const t = synth();
     expect(Object.keys(varsPublish(t)).filter((k) => k.startsWith('SITE_REBUILD_'))).toEqual([]);
-    expect(ssmDe(t, 'AdminPublish')).toEqual([]);
+    expect(codebuild(t)).toEqual([]);
   });
 
-  it('en AWS real: 4 variables (nombre del parámetro, repo, workflow, rama por defecto main)', () => {
-    const v = varsPublish(synth({ siteRebuild: REBUILD, siteDistributionId: DIST_ID }));
-    expect(v['SITE_REBUILD_TOKEN_PARAM']).toBe(REBUILD.tokenParam);
-    expect(v['SITE_REBUILD_REPOSITORY']).toBe(REBUILD.repository);
-    expect(v['SITE_REBUILD_WORKFLOW']).toBe(REBUILD.workflowFile);
-    expect(v['SITE_REBUILD_REF']).toBe('main');
-    expect(Object.keys(v).filter((k) => k.startsWith('SITE_REBUILD_'))).toHaveLength(4);
+  it('en AWS real: UNA variable con el nombre del proyecto', () => {
+    const v = varsPublish(withProject());
+    expect(v['SITE_REBUILD_PROJECT']).toBe(BUILD_PROJECT);
+    expect(Object.keys(v).filter((k) => k.startsWith('SITE_REBUILD_'))).toEqual([
+      'SITE_REBUILD_PROJECT',
+    ]);
   });
 
-  it('la rama puede indicarse', () => {
-    const v = varsPublish(
-      synth({ siteRebuild: { ...REBUILD, ref: 'release/dev' }, siteDistributionId: DIST_ID }),
-    );
-    expect(v['SITE_REBUILD_REF']).toBe('release/dev');
+  it('el único Allow es codebuild:StartBuild sobre el ARN EXACTO del proyecto', () => {
+    const allows = codebuild(withProject()).filter((st) => st['Effect'] === 'Allow');
+    expect(allows).toHaveLength(1);
+    expect(lista(allows[0]!['Action'])).toEqual(['codebuild:StartBuild']);
+    expect(allows[0]!['Condition']).toBeUndefined();
+    isProjectArn(allows[0]!['Resource']);
   });
 
-  it('IAM: UNA sentencia ssm:GetParameter sobre el ARN EXACTO del parámetro; sin comodines ni KMS', () => {
-    const t = synth({ siteRebuild: REBUILD, siteDistributionId: DIST_ID });
-    const ss = ssmDe(t, 'AdminPublish');
-    expect(ss).toHaveLength(1);
-    expect(lista(ss[0]!['Action'])).toEqual(['ssm:GetParameter']);
-    expect(ss[0]!['Condition']).toBeUndefined();
-    expect(lista(ss[0]!['Resource'])).toHaveLength(1);
-    const recurso = JSON.stringify(ss[0]!['Resource']);
-    expect(recurso).toContain(':ssm:');
-    expect(recurso).toMatch(/AWS::Region|us-east-1/);
-    expect(recurso).toMatch(/AWS::AccountId|\d{12}/);
-    expect(recurso).toContain(`:parameter${REBUILD.tokenParam}`);
-    expect(recurso).not.toContain('*');
-    expect(JSON.stringify(sentenciasDe(t, 'AdminPublish'))).not.toContain('kms:');
-  });
-
-  describe('falla cerrado (M1 y B9)', () => {
-    it('prod con la reconstrucción configurada LANZA: el workflow y el environment solo existen para dev', () => {
-      expect(() =>
-        build({
-          name: 'prod',
-          allowedOrigins: PROD_ORIGINS,
-          siteRebuild: REBUILD,
-          siteDistributionId: DIST_ID,
-        }),
-      ).toThrow(/solo está definida para dev/);
-    });
-
-    it('prod también lanza con emulador (no se mezcla el entorno)', () => {
-      expect(() =>
-        build({ name: 'prod', emulated: true, allowedOrigins: PROD_ORIGINS, siteRebuild: REBUILD }),
-      ).toThrow(/solo está definida para dev/);
-    });
-
-    it('prod SIN la reconstrucción sintetiza como siempre: sin variables ni SSM de reconstrucción', () => {
-      const t = synth({ name: 'prod', allowedOrigins: PROD_ORIGINS, siteDistributionId: DIST_ID });
-      expect(Object.keys(varsPublish(t)).filter((k) => k.startsWith('SITE_REBUILD_'))).toEqual([]);
-      expect(ssmDe(t, 'AdminPublish')).toEqual([]);
-    });
-
-    it('dev con la reconstrucción y la distribución funciona', () => {
-      expect(() => build({ siteRebuild: REBUILD, siteDistributionId: DIST_ID })).not.toThrow();
-    });
-
-    it.each([undefined, ''])(
-      'fuera del emulador, token sin SITE_DISTRIBUTION_ID (%j) LANZA: el rol de reconstrucción no existiría',
-      (siteDistributionId) => {
-        expect(() =>
-          build({
-            siteRebuild: REBUILD,
-            ...(siteDistributionId === undefined ? {} : { siteDistributionId }),
-          }),
-        ).toThrow(/SITE_DISTRIBUTION_ID/);
-      },
-    );
-  });
-
-  it('con emulador: 0 variables SITE_REBUILD_* y 0 sentencias SSM aunque se pase la prop', () => {
-    const t = synth({ emulated: true, siteRebuild: REBUILD });
-    expect(Object.keys(varsPublish(t)).filter((k) => k.startsWith('SITE_REBUILD_'))).toEqual([]);
-    expect(JSON.stringify(sentenciasDe(t, 'AdminPublish'))).not.toContain('ssm:');
-  });
-
-  it('ninguna otra Lambda recibe permiso sobre ese parámetro ni sus variables', () => {
-    const { stack } = build({
-      siteRebuild: REBUILD,
-      siteDistributionId: DIST_ID,
-      turnstileSecretParam: '/canteras/dev/turnstile',
-    });
-    const t = Template.fromStack(stack);
-    for (const id of Object.keys(t.findResources('AWS::Lambda::Function'))) {
-      if (id.includes('AdminPublish')) continue;
-      const fn = id.replace(/Function.*$/, '');
-      const nombre = [
-        'Health',
-        'AdminMe',
-        'AdminCatalog',
-        'AdminMedia',
-        'AdminSettings',
-        'AdminFreight',
-        'AdminQuotes',
-        'QuotesCreate',
-        'AdminMetrics',
-        'AdminUsers',
-      ].find((n) => id.includes(n));
-      if (nombre === undefined) continue;
-      expect(JSON.stringify(sentenciasDe(t, nombre)), fn).not.toContain('github-dispatch-token');
-      const v =
-        t.findResources('AWS::Lambda::Function')[id]!.Properties.Environment?.Variables ?? {};
-      expect(
-        Object.keys(v).filter((k) => k.startsWith('SITE_REBUILD_')),
-        fn,
-      ).toEqual([]);
+  it('sin iam:PassRole, sin SSM ni KMS en AdminPublish', () => {
+    const text = JSON.stringify(sentenciasDe(withProject(), 'AdminPublish'));
+    for (const forbidden of ['iam:', 'ssm:', 'kms:', 'codebuild:*']) {
+      expect(text).not.toContain(forbidden);
     }
   });
 
-  it.each([
-    ['tokenParam con comodín', { tokenParam: '/canteras/*' }],
-    ['tokenParam sin barra', { tokenParam: 'sin-barra' }],
-    ['tokenParam vacío', { tokenParam: '' }],
-    ['repository sin dueño', { repository: 'solo-repo' }],
-    ['repository con ruta', { repository: 'a/b/c' }],
-    ['workflow con ruta', { workflowFile: '../x.yml' }],
-    ['workflow sin extensión yml', { workflowFile: 'site-build.sh' }],
-    ['rama inválida', { ref: 'main; rm' }],
-  ])('rechaza al sintetizar: %s', (_n, over) => {
-    expect(() =>
-      build({ siteRebuild: { ...REBUILD, ...over }, siteDistributionId: DIST_ID }),
-    ).toThrow(/reconstrucci|SITE_REBUILD/i);
+  it('defensa en profundidad: un Deny por cada override, con UNA sola clave y operador Null=false', () => {
+    const denies = codebuild(withProject()).filter((st) => st['Effect'] === 'Deny');
+    const keys = denies.map((st) => {
+      expect(lista(st['Action'])).toEqual(['codebuild:StartBuild']);
+      // `*`: más corto (el rol tiene un tope de tamaño) y más estricto.
+      expect(st['Resource']).toBe('*');
+      const condition = st['Condition'] as Record<string, Record<string, string>>;
+      expect(Object.keys(condition)).toEqual(['Null']);
+      // Varias claves en un mismo bloque se unen con AND: el Deny casi nunca aplicaría.
+      const entries = Object.entries(condition['Null']!);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]![1]).toBe('false');
+      return entries[0]![0];
+    });
+    expect(keys.sort()).toEqual(OVERRIDE_KEYS);
+    expect(keys).toHaveLength(53);
   });
+
+  it('nunca niega por una clave que existe sin override (etiquetas o contexto global)', () => {
+    const text = JSON.stringify(codebuild(withProject()));
+    expect(text).not.toMatch(/aws:/);
+    expect(text).not.toContain('${');
+  });
+
+  // Tope de IAM: la SUMA de las políticas inline de un rol no pasa de 10 240 caracteres (sin contar
+  // espacios): https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html
+  // Un synth no lo comprueba: el despliegue fallaría.
+  it('las políticas inline de AdminPublish caben en el tope del rol (10 240 caracteres)', () => {
+    const t = synth({ siteBuildProjectName: BUILD_PROJECT, siteDistributionId: 'E1ABCDEF234567' });
+    // Cada referencia se sustituye por un ARN largo (peor caso).
+    const worstCase = 'arn:aws:dynamodb:us-east-2:123456789012:table/' + 'x'.repeat(100);
+    const flatten = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(flatten);
+      if (typeof value !== 'object' || value === null) return value;
+      const record = value as Record<string, unknown>;
+      if ('Fn::Join' in record) {
+        const [separator, parts] = record['Fn::Join'] as [string, unknown[]];
+        return parts.map((part) => String(flatten(part))).join(separator);
+      }
+      if ('Fn::ImportValue' in record || 'Fn::GetAtt' in record) return worstCase;
+      if ('Ref' in record) return 'us-gov-west-1x';
+      return Object.fromEntries(Object.entries(record).map(([k, v]) => [k, flatten(v)]));
+    };
+    const documents = Object.entries(t.findResources('AWS::IAM::Policy'))
+      .filter(([id]) => id.startsWith('AdminPublish'))
+      .map(([, p]) => JSON.stringify(flatten(p.Properties.PolicyDocument)));
+    expect(documents.length).toBeGreaterThan(0);
+    const total = documents.reduce((sum, d) => sum + d.replace(/\s/g, '').length, 0);
+    expect(total).toBeLessThan(10_240);
+  });
+
+  it('ningún Deny es incondicional (bloquearía el StartBuild sin overrides)', () => {
+    for (const st of codebuild(withProject()).filter((s) => s['Effect'] === 'Deny')) {
+      expect(st['Condition']).toBeDefined();
+    }
+  });
+
+  it('con emulador: ni variable ni permisos, aunque se pase la prop', () => {
+    const t = synth({ emulated: true, siteBuildProjectName: BUILD_PROJECT });
+    expect(Object.keys(varsPublish(t)).filter((k) => k.startsWith('SITE_REBUILD_'))).toEqual([]);
+    expect(codebuild(t)).toEqual([]);
+  });
+
+  it('en prod también se puede configurar (su proyecto lleva su nombre)', () => {
+    const t = synth({
+      name: 'prod',
+      allowedOrigins: ['https://admin.ejemplo.mx'],
+      siteBuildProjectName: 'canteras-site-build-prod',
+    });
+    expect(varsPublish(t)['SITE_REBUILD_PROJECT']).toBe('canteras-site-build-prod');
+  });
+
+  it('ninguna otra Lambda recibe la variable ni permisos de CodeBuild', () => {
+    const t = withProject();
+    for (const [id, fn] of Object.entries(t.findResources('AWS::Lambda::Function'))) {
+      if (id.includes('AdminPublish')) continue;
+      const vars = Object.keys(fn.Properties.Environment?.Variables ?? {});
+      expect(vars, id).not.toContain('SITE_REBUILD_PROJECT');
+    }
+    const policies = Object.entries(t.findResources('AWS::IAM::Policy'))
+      .filter(([id]) => !id.includes('AdminPublish'))
+      .map(([, p]) => p);
+    expect(JSON.stringify(policies)).not.toContain('codebuild:');
+  });
+
+  it.each(['', 'a', '*', 'canteras-*', 'a/b', 'a b'])(
+    'rechaza al sintetizar el nombre de proyecto %j',
+    (siteBuildProjectName) => {
+      expect(() => build({ siteBuildProjectName })).toThrow(/proyecto de CodeBuild/);
+    },
+  );
 });

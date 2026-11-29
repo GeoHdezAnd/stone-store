@@ -378,13 +378,78 @@ describe('MediaStack: empaquetado de sharp', () => {
     Annotations.fromStack(emu.stack).hasNoWarning('*', Match.stringLikeRegexp('sharp'));
   });
 
-  it('el comando instala sharp EXACTO para linux, arm64 y glibc (la plataforma del runtime)', () => {
-    const cmd = sharpInstallCommand('/out');
-    expect(cmd).toContain(`sharp@${SHARP_VERSION}`);
-    for (const flag of ['--os=linux', '--cpu=arm64', '--libc=glibc', '--prefix', '/out']) {
-      expect(cmd).toContain(flag);
+  const comando = sharpInstallCommand('/out');
+  const lockDe = (ruta: string) =>
+    (
+      JSON.parse(readFileSync(new URL(ruta, import.meta.url), 'utf8')) as {
+        packages: Record<string, { version: string; integrity?: string; resolved?: string }>;
+      }
+    ).packages;
+  /** Lo que npm instala de verdad para linux/arm64/glibc: sharp y toda su cadena. */
+  const CADENA = [
+    'sharp',
+    '@img/sharp-linux-arm64',
+    '@img/sharp-libvips-linux-arm64',
+    '@img/colour',
+    'detect-libc',
+    'semver',
+  ];
+
+  it('instala con `npm ci` desde el lockfile propio, para linux, arm64 y glibc', () => {
+    const [copia, instalacion, ...resto] = comando.split(' && ');
+    expect(resto).toEqual([]);
+    expect(copia).toMatch(
+      /^cp ".+\/infra\/sharp-lambda\/package\.json" ".+\/infra\/sharp-lambda\/package-lock\.json" "\/out\/"$/,
+    );
+    expect(instalacion?.split(' ')).toEqual([
+      'npm',
+      'ci',
+      '--prefix',
+      '"/out"',
+      '--ignore-scripts',
+      '--no-audit',
+      '--no-fund',
+      '--omit=dev',
+      '--os=linux',
+      '--cpu=arm64',
+      '--libc=glibc',
+    ]);
+  });
+
+  it('el comando NO ejecuta scripts de instalación ni resuelve versiones nuevas', () => {
+    expect(comando).toContain('--ignore-scripts');
+    expect(comando).not.toContain('npm install');
+    expect(comando).not.toContain('darwin');
+  });
+
+  it('el paquete propio pide la versión EXACTA de sharp', () => {
+    const pkg = JSON.parse(
+      readFileSync(new URL('../../sharp-lambda/package.json', import.meta.url), 'utf8'),
+    ) as { dependencies: Record<string, string>; scripts?: unknown };
+    expect(pkg.dependencies).toEqual({ sharp: SHARP_VERSION });
+    expect(pkg.scripts).toBeUndefined();
+  });
+
+  it('la cadena de linux-arm64 fija la misma versión y el mismo hash que package-lock.json', () => {
+    const raiz = lockDe('../../../package-lock.json');
+    const propio = lockDe('../../sharp-lambda/package-lock.json');
+    for (const name of CADENA) {
+      const key = `node_modules/${name}`;
+      expect(propio[key]?.version, name).toBe(raiz[key]?.version);
+      expect(propio[key]?.integrity, name).toMatch(/^sha512-/);
+      expect(propio[key]?.integrity, name).toBe(raiz[key]?.integrity);
     }
-    expect(cmd).not.toContain('darwin');
+  });
+
+  it('todas las entradas del lockfile propio vienen del registro público y traen integrity', () => {
+    const entradas = Object.entries(lockDe('../../sharp-lambda/package-lock.json')).filter(
+      ([key]) => key !== '',
+    );
+    expect(entradas.length).toBeGreaterThan(CADENA.length - 1);
+    for (const [key, entrada] of entradas) {
+      expect(entrada.integrity, key).toMatch(/^sha512-/);
+      expect(entrada.resolved, key).toMatch(/^https:\/\/registry\.npmjs\.org\//);
+    }
   });
 
   it('SHARP_VERSION coincide con la versión fijada en services/api/package.json', () => {

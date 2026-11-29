@@ -32,46 +32,44 @@ describe('loadConfig (admin-publish)', () => {
 });
 
 describe('loadConfig (admin-publish): reconstrucción del sitio', () => {
-  const completa = {
-    ...env,
-    SITE_REBUILD_TOKEN_PARAM: '/canteras/dev/github-dispatch-token',
-    SITE_REBUILD_REPOSITORY: 'mi-dueno/mi-repo',
-    SITE_REBUILD_WORKFLOW: 'site-build.yml',
-    SITE_REBUILD_REF: 'main',
-  };
+  const PROJECT = 'canteras-site-build-dev';
 
-  it('sin variables: sin reconstrucción', () => {
-    expect(loadConfig(env).siteRebuild).toBeUndefined();
+  it('sin SITE_REBUILD_PROJECT (o vacío): sin reconstrucción', () => {
+    expect(loadConfig(env).siteRebuildProject).toBeUndefined();
+    expect(loadConfig({ ...env, SITE_REBUILD_PROJECT: '' }).siteRebuildProject).toBeUndefined();
   });
 
-  it('con las cuatro variables: configuración completa', () => {
-    expect(loadConfig(completa).siteRebuild).toEqual({
-      tokenParam: '/canteras/dev/github-dispatch-token',
-      repository: 'mi-dueno/mi-repo',
-      workflowFile: 'site-build.yml',
-      ref: 'main',
+  it('con un nombre válido: ese proyecto', () => {
+    expect(loadConfig({ ...env, SITE_REBUILD_PROJECT: PROJECT }).siteRebuildProject).toBe(PROJECT);
+  });
+
+  it.each(['a', '-x', 'a b', 'a*', 'arn:aws:codebuild:us-east-2:123456789012:project/x', ' ab'])(
+    'un nombre mal formado (%j) desactiva la reconstrucción en vez de usarlo',
+    (value) => {
+      expect(
+        loadConfig({ ...env, SITE_REBUILD_PROJECT: value }).siteRebuildProject,
+      ).toBeUndefined();
+    },
+  );
+
+  it('con emulador (AWS_ENDPOINT_URL) nunca hay reconstrucción', () => {
+    const emulated = {
+      ...env,
+      SITE_REBUILD_PROJECT: PROJECT,
+      AWS_ENDPOINT_URL: 'http://localhost:4566',
+    };
+    expect(loadConfig(emulated).siteRebuildProject).toBeUndefined();
+  });
+
+  it('las variables de GitHub ya no activan nada', () => {
+    const config = loadConfig({
+      ...env,
+      SITE_REBUILD_TOKEN_PARAM: '/canteras/dev/github-dispatch-token',
+      SITE_REBUILD_REPOSITORY: 'mi-dueno/mi-repo',
+      SITE_REBUILD_WORKFLOW: 'site-build.yml',
+      SITE_REBUILD_REF: 'main',
     });
-  });
-
-  it.each([
-    'SITE_REBUILD_TOKEN_PARAM',
-    'SITE_REBUILD_REPOSITORY',
-    'SITE_REBUILD_WORKFLOW',
-    'SITE_REBUILD_REF',
-  ])('si falta %s (valores parciales) no hay reconstrucción', (name) => {
-    const parcial: Record<string, string> = { ...completa };
-    delete parcial[name];
-    expect(loadConfig(parcial).siteRebuild).toBeUndefined();
-    expect(loadConfig({ ...completa, [name]: '' }).siteRebuild).toBeUndefined();
-  });
-
-  it.each([
-    ['SITE_REBUILD_REPOSITORY', 'sin-barra'],
-    ['SITE_REBUILD_REPOSITORY', 'a/b/c'],
-    ['SITE_REBUILD_WORKFLOW', '../x.yml'],
-    ['SITE_REBUILD_WORKFLOW', 'site-build.sh'],
-    ['SITE_REBUILD_REF', 'main; rm'],
-  ])('un %s mal formado (%s) desactiva la reconstrucción en vez de usarlo', (name, valor) => {
-    expect(loadConfig({ ...completa, [name]: valor }).siteRebuild).toBeUndefined();
+    expect(config.siteRebuildProject).toBeUndefined();
+    expect(config).not.toHaveProperty('siteRebuild');
   });
 });

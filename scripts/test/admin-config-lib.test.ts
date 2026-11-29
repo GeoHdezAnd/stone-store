@@ -117,7 +117,7 @@ describe('parseAdminConfigArgs', () => {
       appEnv: 'dev',
       emulated: false,
       outDir: 'apps/admin/public',
-      region: 'us-east-1',
+      region: 'us-east-2',
     });
   });
 

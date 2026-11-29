@@ -13,8 +13,11 @@ export type PublicationAction = 'publish' | 'revert';
 /** Resultado de la invalidación de caché de CloudFront. */
 export type InvalidationStatus = 'ok' | 'skipped' | 'failed';
 
-/** Pedido de reconstrucción del sitio (nunca trae detalles internos). */
-export type RebuildStatus = 'requested' | 'failed' | 'not_configured';
+/**
+ * Pedido de reconstrucción del sitio (nunca trae detalles internos). `busy`: ya hay una
+ * actualización en curso; conviene volver a publicar en unos minutos.
+ */
+export type RebuildStatus = 'requested' | 'busy' | 'failed' | 'not_configured';
 
 export interface CurrentPublication {
   version: string;

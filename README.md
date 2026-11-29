@@ -4,7 +4,7 @@ Sitio y tienda de cotizaciones de una cantera familiar de Puebla, México. Es un
 
 ## Estructura
 
-- `apps/`: frontends (sitio público y dashboard del dueño). **Todavía no existe**: llega con la fase 2 (admin) y la fase 4 (sitio público).
+- `apps/`: frontends: el sitio público (`apps/web`, Astro) y el dashboard del dueño (`apps/admin`, Vite + React).
 - `packages/`: código compartido (dominio, UI). Son paquetes internos: se consumen directo desde `src/index.ts`, sin compilar ni generar `dist`.
 - `services/`: Lambdas y API (TypeScript).
 - `infra/`: infraestructura como código con AWS CDK.
@@ -34,15 +34,17 @@ Orden de fases (el dashboard del dueño va antes que el sitio público; detalle 
 1. **Fundamentos e infraestructura de hosting**:
    - [x] T0: repo, workspaces, TypeScript, lint con reglas de dependencias, pruebas y esqueleto de `infra`.
    - [x] T1: `SiteStack` en CDK (S3 privado + CloudFront con OAC) con página provisional, probado en Floci. Lo que Floci no verifica (rechazo de lectura directa al bucket, OAC real) se comprueba en el hito de salida a AWS real.
-   - [x] T2: CI/CD con GitHub Actions y OIDC (`CiStack`, `ci.yml`, `deploy.yml`, `site-build.yml`), con tests de síntesis. `deploy.yml` y `site-build.yml` quedan dormidos hasta el hito de salida.
-2. Autenticación y dashboard: catálogo y configuración (Cognito, DynamoDB, API de administración, `apps/admin`).
-3. Dashboard: publicar, tarifas y solicitudes.
-4. Sitio público y formulario de cotización.
+   - [x] T2: CI con GitHub Actions (`ci.yml`, sin AWS). El despliegue continuo con OIDC se retiró: los despliegues son manuales.
+2. [x] Autenticación y dashboard: catálogo y configuración (Cognito, DynamoDB, API de administración, `apps/admin`).
+3. [x] Dashboard: publicar, tarifas y solicitudes.
+4. [x] Sitio público y formulario de cotización.
 
-**Hito: salida a AWS real** (después de la fase 4, con el MVP probado en Floci): cuenta nueva, bootstrap acotado, `CiStack`, configuración de GitHub, primer despliegue y smoke test.
+**Hito: salida a AWS real** (pendiente): bootstrap acotado, despliegue manual y smoke test.
 
-5. Flete automático.
-6. Dashboard: métricas y operación.
+5. [x] Flete automático.
+6. [x] Dashboard: métricas y operación.
+
+Las fases marcadas están implementadas y se probaron en Floci durante el desarrollo; no todo se volvió a probar ahí después de los cambios más recientes. El MFA del dashboard no se ha probado en el navegador. **Nada se ha desplegado en AWS real.**
 
 ## Desarrollo local con Floci
 
@@ -57,7 +59,7 @@ export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test \
 
 # Desde infra/ (donde vive cdk.json):
 npx cdk bootstrap aws://000000000000/us-east-1   # solo la primera vez o si se pierde el estado
-# Hay 3 stacks (canteras-site-dev, canteras-data-dev y canteras-ci-dev): indica siempre cuál.
+# Hay varios stacks (canteras-site-dev, canteras-data-dev, canteras-api-dev…): indica siempre cuál.
 npx cdk diff canteras-site-dev && npx cdk deploy canteras-site-dev --require-approval never
 
 # Desde la raíz: publicar la página provisional
@@ -68,7 +70,7 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION AWS_ENDPOINT_UR
 
 Verificar CloudFront en Floci: `curl -H "Host: <dominio>.cloudfront.net" http://localhost:4566/`. Antes de `cdk destroy`, vacía el bucket a mano (con Floci se apaga `autoDeleteObjects`).
 
-Guía para levantar Floci, sembrar datos y probar la API, el dashboard y el formulario: [docs/levantar-y-probar.md](./docs/levantar-y-probar.md).
+La guía paso a paso para levantar Floci, sembrar datos y probar la API, el dashboard y el formulario es `docs/levantar-y-probar.md`: es un documento **local, no publicado** (`docs/` no se versiona en git).
 
 Nunca combines estas variables con credenciales reales: `infra/lib/config.ts` lo rechaza. Límites conocidos y detalles en la sección 9.2 de [CLAUDE.md](./CLAUDE.md).
 
@@ -84,22 +86,51 @@ npx cdk diff canteras-data-dev && npx cdk deploy canteras-data-dev --require-app
 npx tsx scripts/seed.ts
 ```
 
-## CI/CD (GitHub Actions + OIDC)
+## CI, despliegue y reconstrucción del sitio
 
-> **Estado:** `ci.yml` ya corre (no usa AWS). Todo lo demás de esta sección (`deploy.yml`, el environment, las variables y `CiStack` en AWS) está **dormido** hasta el hito de salida a AWS real, cuando exista la cuenta nueva y el MVP esté probado en Floci.
+> **Estado:** la reconstrucción del sitio con CodeBuild, la protección de las tablas y todo lo demás de AWS real están implementados y verificados **solo con pruebas locales** (pruebas automatizadas y `cdk synth`). **No se han probado en AWS real.**
 
-- `ci.yml`: typecheck, lint, formato, pruebas y `cdk synth` en cada PR y push a `main`. No usa credenciales de AWS.
-- `deploy.yml`: despliegue manual a `dev`. Primero `accion=diff` (imprime el SHA), luego `accion=deploy` pegando ese SHA en `sha_revisado`. Solo sube el sitio provisional «En construcción» si marcas `subir_placeholder` (por defecto no; solo para el primer despliegue, nunca sobre un sitio con contenido).
-- `site-build.yml`: reconstruye `apps/web` con el catálogo publicado y lo sube a S3. Lo dispara la Lambda `AdminPublish` al publicar o revertir (`workflow_dispatch`, con un PAT fine-grained guardado en SSM), solo sobre `main`, con el environment `site-rebuild-dev` (**sin revisores**, solo rama `main`, sin bypass de admins) y un rol OIDC propio que solo puede subir al bucket del sitio e invalidar su distribución. Variables del environment: `SITE_CATALOG_URL`, `SITE_PUBLIC_URL`, `SITE_API_URL`, `SITE_TURNSTILE_SITE_KEY`, `SITE_REBUILD_ROLE_ARN` y `AWS_ACCOUNT_ID`.
-- `CiStack` (`canteras-ci-dev`) crea el proveedor OIDC y el rol que asume el workflow. **Se despliega a mano, nunca desde CI.**
+| Qué                      | Cómo                                                                                                                                            |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Verificación             | `ci.yml` en cada PR y push a `main` o `release/dev`: typecheck, lint, formato, pruebas, build del dashboard y del sitio y `cdk synth`. Sin AWS. |
+| Despliegue               | **Manual**, desde tu máquina, con `cdk diff` antes de `cdk deploy`.                                                                             |
+| Reconstrucción del sitio | Al publicar o revertir, la Lambda `AdminPublish` llama `StartBuild` del proyecto de CodeBuild `canteras-site-build-<env>` (solo AWS real).      |
 
-**Configuración en GitHub que el código no puede hacer** (sin esto el despliegue NO es seguro):
+El paso a paso, las variables y el smoke test están en `docs/plan-aws-real.md`, una guía **local, no publicada** (`docs/` no se versiona en git).
 
-1. Settings → Environments → `dev`: _Required reviewers_ (tú) y _Deployment branches: Selected branches → `main`_. El rol de AWS solo confía en `environment:dev`, así que cualquier workflow de cualquier rama que declare ese environment obtendría el mismo token: la restricción de ramas es la barrera real.
-2. Settings → Rules → ruleset sobre `main`: PR obligatorio **con 0 aprobaciones requeridas** (un autor no puede aprobar su propio PR; con 1 aprobación y un solo desarrollador nadie podría fusionar), sin force-push, sin borrado y el check `verify` de CI obligatorio. Se trabaja en `release/dev` y se fusiona a `main` por PR solo cuando se va a desplegar a AWS.
-3. Variables del repo (no secretas): `AWS_ROLE_ARN` (salida `DeployRoleArn` de `CiStack`) y `AWS_ACCOUNT_ID`.
+Ningún workflow del repositorio usa credenciales de AWS. El despliegue continuo con OIDC se retiró porque las políticas (SCP) de la experiencia nueva de AWS niegan `iam:*Provider*` ([fuente](https://docs.aws.amazon.com/accounts/latest/reference/scps-and-rcps-for-projects.html)).
 
-**Límite conocido:** el rol de CI asume el `deploy-role` del bootstrap de CDK, que en la práctica es administrador (CloudFormation crea los recursos con el `CloudFormationExecutionRole`). Por eso el bootstrap de la cuenta real debe hacerse con una política de ejecución acotada (`--cloudformation-execution-policies`), no con el `AdministratorAccess` por defecto. Eso se resuelve en el hito de salida a AWS real.
+**Región:** AWS real usa `us-east-2` (región del proyecto de la cuenta). Floci se queda en `us-east-1`. En AWS real exporta `AWS_REGION=us-east-2`: sin ninguna variable ni región en el perfil, el CLI de CDK usa `us-east-1`.
+
+### Reconstrucción del sitio
+
+AWS CodeBuild ejecuta un build en un contenedor temporal (aquí ARM pequeño, Node 22, máximo 20 minutos) y se paga por minuto; verifica la capa gratuita y los precios en <https://aws.amazon.com/codebuild/pricing/>.
+
+- La Lambda manda solo el nombre del proyecto y un token de idempotencia. Es _best-effort_: publicar nunca falla por esto.
+- El build (`scripts/site-build.ts`) lee la versión publicada, construye `apps/web` con `CATALOG_REQUIRED=1`, sube con `sync-site`, invalida CloudFront y vuelve a comprobar la versión (hasta 3 intentos; si sigue atrasado, falla).
+- Solo corre un build a la vez. Si ya hay uno, el dashboard sugiere volver a publicar en unos minutos.
+- Un build fallido dispara la alarma `canteras-<env>-site-build-failed` (stack `observability`). Los detalles están en el grupo de logs del proyecto.
+- El código del build es un zip de `git archive HEAD`: solo lo versionado en el último commit. **Un cambio del sitio llega a CodeBuild al volver a desplegar `canteras-site-build-<env>`** (no al hacer push).
+
+### Antes de desplegar en AWS real
+
+```sh
+npx tsx scripts/preflight.ts synth   # variables que cambian las plantillas (no llama a AWS)
+npx tsx scripts/preflight.ts live    # antes de ACTUALIZAR: stacks, distribuciones y política de `data`
+```
+
+- Todo `cdk synth/diff/deploy` contra AWS real necesita `-c packSharp=true` y **el árbol de git limpio** (incluidos los archivos sin seguimiento).
+- Para solo sintetizar durante el desarrollo: `cdk synth -c skipSharpCheck=true -c skipSiteSource=true`. **Nunca** despliegues con esas dos opciones.
+- Para desplegar exactamente lo que revisaste: sintetiza (`cdk synth -c packSharp=true`), guarda el hash de `npx tsx scripts/assembly.ts infra/cdk.out`, revisa con `cdk diff --app cdk.out` y, antes de `cdk deploy --app cdk.out -e …`, exporta ese hash en `EXPECTED_ASSEMBLY_HASH` y vuelve a correr `assembly.ts`.
+
+### Protección de las tablas
+
+En AWS real (`dev` y `prod`) todas las tablas de DynamoDB llevan `deletionProtection` y `RETAIN`: `cdk destroy` las deja en la cuenta y hay que borrarlas a mano. Con Floci son desechables. Además, hay que aplicar una vez la [política de stack](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html) de `infra/policies/data-stack-policy.json`, que niega reemplazarlas o quitarlas en una actualización. Se aplica desde la raíz en cuanto exista el stack de datos (para `dev`):
+
+```sh
+aws cloudformation set-stack-policy --region us-east-2 --stack-name canteras-data-dev \
+  --stack-policy-body file://infra/policies/data-stack-policy.json
+```
 
 ## Convenciones
 

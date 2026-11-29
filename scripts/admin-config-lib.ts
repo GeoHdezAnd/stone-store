@@ -9,6 +9,7 @@
 import { z } from 'zod';
 
 import { emulatorEndpoint } from './dev-lib';
+import { resolveScriptRegion } from './region-lib';
 
 /** Origen del servidor de Vite (`npm run dev`), que hace proxy a Floci. Ver apps/admin/vite.config.ts. */
 export const VITE_DEV_ORIGIN = 'http://localhost:5173';
@@ -137,7 +138,7 @@ export function parseAdminConfigArgs(
   if (appEnv !== 'dev' && appEnv !== 'prod') {
     throw new Error(`APP_ENV inválido: "${appEnv}". Usa "dev" o "prod".`);
   }
-  const region = env['AWS_REGION'] ?? env['AWS_DEFAULT_REGION'] ?? 'us-east-1';
+  const region = resolveScriptRegion(env);
   const emulated = Boolean(env['AWS_ENDPOINT_URL']);
   if (appEnv === 'prod' && emulated) {
     throw new Error('APP_ENV=prod no puede usar AWS_ENDPOINT_URL (emulador).');

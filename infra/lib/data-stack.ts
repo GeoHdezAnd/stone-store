@@ -51,13 +51,16 @@ export class DataStack extends Stack {
     super(scope, id, stackProps);
 
     const isProd = deploy.name === 'prod';
+    // En AWS real (dev y prod) las tablas se conservan aunque se destruya el stack (RETAIN) y no se
+    // pueden borrar (deletionProtection: DynamoDB rechaza DeleteTable). Solo con el emulador son
+    // desechables; `prod` queda protegido siempre.
+    const keepData = isProd || !deploy.emulated;
 
-    // dev se borra con el stack; prod se conserva y no se puede borrar por accidente.
-    // PITR (respaldo continuo) solo en prod y no en el emulador, que no lo soporta.
+    // PITR (respaldo continuo, con costo) solo en prod y no en el emulador, que no lo soporta.
     const common = {
       billingMode: BillingMode.PAY_PER_REQUEST,
-      removalPolicy: isProd ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
-      deletionProtection: isProd,
+      removalPolicy: keepData ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
+      deletionProtection: keepData,
       ...(isProd && !deploy.emulated
         ? { pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true } }
         : {}),

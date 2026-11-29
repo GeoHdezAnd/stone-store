@@ -1,15 +1,19 @@
 import { CloudFrontClient } from '@aws-sdk/client-cloudfront';
+import { CodeBuildClient } from '@aws-sdk/client-codebuild';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { S3Client } from '@aws-sdk/client-s3';
-import { SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { loadConfig } from './config';
-import { SsmSecretProvider } from '../lib/ssm-secret';
 import { CLOUDFRONT_CLIENT_CONFIG, CloudFrontInvalidator, NoopInvalidator } from './invalidator';
 import { DynamoPublishRepository } from './repository';
 import { createPublishRouter } from './routes';
 import { sha256Hex } from './sha256';
-import { GithubRebuilder, NoopRebuilder, type SiteRebuilder } from './site-rebuild';
+import {
+  CODEBUILD_CLIENT_CONFIG,
+  CodeBuildRebuilder,
+  NoopRebuilder,
+  type SiteRebuilder,
+} from './site-rebuild';
 import { S3PublishStorage } from './storage';
 
 export { createPublishRouter };
@@ -30,16 +34,14 @@ const invalidator =
         new CloudFrontClient({ ...CLOUDFRONT_CLIENT_CONFIG }),
         config.siteDistributionId,
       );
-// Sin configuración completa (o en el emulador, donde la infraestructura no define las variables)
-// no se dispara nada. El token se lee de SSM en cada petición (con caché en memoria de 5 minutos).
+// Sin `SITE_REBUILD_PROJECT` (o en el emulador, donde la infraestructura no define la variable) no
+// se dispara nada.
 let rebuilder: SiteRebuilder = new NoopRebuilder();
-if (config.siteRebuild !== undefined) {
-  const secret = new SsmSecretProvider(new SSMClient({}), config.siteRebuild.tokenParam);
-  rebuilder = new GithubRebuilder({
-    token: () => secret.get(),
-    repository: config.siteRebuild.repository,
-    workflowFile: config.siteRebuild.workflowFile,
-    ref: config.siteRebuild.ref,
+if (config.siteRebuildProject !== undefined) {
+  const client = new CodeBuildClient({ ...CODEBUILD_CLIENT_CONFIG });
+  rebuilder = new CodeBuildRebuilder({
+    client: { send: (command, options) => client.send(command, options) },
+    projectName: config.siteRebuildProject,
   });
 }
 

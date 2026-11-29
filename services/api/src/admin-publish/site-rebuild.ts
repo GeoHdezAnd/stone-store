@@ -1,12 +1,30 @@
-// Pide a GitHub Actions que reconstruya el sitio público tras publicar o revertir el catálogo.
-// API: POST /repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches
-// (https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event).
+// Pide a AWS CodeBuild que reconstruya el sitio público tras publicar o revertir el catálogo.
+// API: StartBuild (https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html).
 //
-// BEST-EFFORT: `request` nunca lanza. El resultado de fallo lleva un `reason` (código corto) SOLO
-// para el log estructurado; jamás el token, el cuerpo de la respuesta ni el mensaje crudo de un error.
+// StartBuild lleva SOLO `projectName` e `idempotencyToken`, sin ningún override: el buildspec, la
+// imagen, el origen y las variables viven en el proyecto (infra). El build lee por su cuenta la
+// versión vigente del catálogo, así que la Lambda no tiene que mandarle nada.
+//
+// BEST-EFFORT: `request` nunca lanza. El resultado de fallo lleva un `reason` de una lista cerrada;
+// jamás el mensaje crudo de un error (puede traer ARN, cuenta u otros detalles internos).
+import { StartBuildCommand } from '@aws-sdk/client-codebuild';
+
+export const REBUILD_FAILURE_REASONS = [
+  'busy',
+  'access_denied',
+  'project_not_found',
+  'invalid_request',
+  'throttled',
+  'timeout',
+  'unknown',
+] as const;
+
+export type RebuildFailureReason = (typeof REBUILD_FAILURE_REASONS)[number];
 
 export type RebuildOutcome =
-  { status: 'requested' } | { status: 'not_configured' } | { status: 'failed'; reason: string };
+  | { status: 'requested' }
+  | { status: 'not_configured' }
+  | { status: 'failed'; reason: RebuildFailureReason };
 
 export interface SiteRebuilder {
   request(input: { version: string; requestId: string }): Promise<RebuildOutcome>;
@@ -19,52 +37,58 @@ export class NoopRebuilder implements SiteRebuilder {
   }
 }
 
-/** Lo mínimo que se usa de `fetch` (se inyecta para probar sin red). */
-export type DispatchFetch = (
-  url: string,
-  init: {
-    method: 'POST';
-    headers: Record<string, string>;
-    body: string;
-    signal: AbortSignal;
-    redirect: 'error';
-  },
-) => Promise<{ status: number }>;
+/** Lo mínimo que se usa de `CodeBuildClient` (se inyecta para probar sin red). */
+export interface StartBuildClient {
+  send(command: StartBuildCommand, options: { abortSignal: AbortSignal }): Promise<unknown>;
+}
 
-/** Plazo TOTAL de la petición, incluida la lectura del token en SSM. */
+/** Plazo TOTAL del pedido de reconstrucción. */
 export const REBUILD_TIMEOUT_MS = 3000;
-const API_VERSION = '2022-11-28';
 
-const REPOSITORY_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
-const WORKFLOW_PATTERN = /^[A-Za-z0-9._-]+\.ya?ml$/;
-const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+/** 1 intento × (1 s de conexión + 2 s de petición): mismo patrón que `CLOUDFRONT_CLIENT_CONFIG`. */
+export const CODEBUILD_CLIENT_CONFIG = {
+  maxAttempts: 1,
+  requestHandler: { requestTimeout: 2000, connectionTimeout: 1000 },
+} as const;
 
-export const isValidRepository = (v: string): boolean =>
-  REPOSITORY_PATTERN.test(v) && !v.split('/').some((p) => p === '.' || p === '..');
-export const isValidWorkflowFile = (v: string): boolean =>
-  WORKFLOW_PATTERN.test(v) && !v.includes('..');
-export const isValidRef = (v: string): boolean => REF_PATTERN.test(v) && !v.includes('..');
+/** Patrón del nombre de un proyecto (API CreateProject, campo `name`: de 2 a 150 caracteres). */
+const PROJECT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{1,149}$/;
 
-export interface GithubRebuilderDeps {
-  /** Lee el token (SSM). Su valor solo vive en memoria. */
-  token: () => Promise<string>;
-  /** `<dueño>/<repositorio>`. */
-  repository: string;
-  /** Nombre del archivo del workflow, p. ej. `site-build.yml`. */
-  workflowFile: string;
-  /** Rama donde corre el workflow. */
-  ref: string;
-  fetch?: DispatchFetch;
+export const isValidProjectName = (value: string): boolean => PROJECT_NAME_PATTERN.test(value);
+
+/**
+ * Nombre del error del SDK -> motivo. `busy` sale de `AccountLimitExceededException`, el único error
+ * de límite que documenta StartBuild. La documentación solo dice que, al llegar a
+ * `concurrentBuildLimit`, los builds nuevos «se rechazan y no se ejecutan»; NO nombra la excepción,
+ * así que esta correspondencia se confirma en el smoke test de AWS real. Esa misma excepción cubre
+ * también los límites de la CUENTA (p. ej. una cuota en cero).
+ */
+const REASON_BY_ERROR = new Map<string, RebuildFailureReason>([
+  ['AccountLimitExceededException', 'busy'],
+  ['AccessDeniedException', 'access_denied'],
+  ['ResourceNotFoundException', 'project_not_found'],
+  ['InvalidInputException', 'invalid_request'],
+  ['ThrottlingException', 'throttled'],
+  ['TimeoutError', 'timeout'],
+  ['AbortError', 'timeout'],
+]);
+
+function reasonOf(error: unknown): RebuildFailureReason {
+  return (error instanceof Error ? REASON_BY_ERROR.get(error.name) : undefined) ?? 'unknown';
+}
+
+export interface CodeBuildRebuilderDeps {
+  client: StartBuildClient;
+  /** Nombre del proyecto de CodeBuild que construye y publica el sitio. */
+  projectName: string;
   timeoutMs?: number;
 }
 
-export class GithubRebuilder implements SiteRebuilder {
-  constructor(private readonly deps: GithubRebuilderDeps) {
-    if (!isValidRepository(deps.repository))
-      throw new Error('Repositorio de reconstrucción no válido.');
-    if (!isValidWorkflowFile(deps.workflowFile))
-      throw new Error('Workflow de reconstrucción no válido.');
-    if (!isValidRef(deps.ref)) throw new Error('Rama de reconstrucción no válida.');
+export class CodeBuildRebuilder implements SiteRebuilder {
+  constructor(private readonly deps: CodeBuildRebuilderDeps) {
+    if (!isValidProjectName(deps.projectName)) {
+      throw new Error('Nombre de proyecto de reconstrucción no válido.');
+    }
   }
 
   async request(input: { version: string; requestId: string }): Promise<RebuildOutcome> {
@@ -77,49 +101,25 @@ export class GithubRebuilder implements SiteRebuilder {
       }, this.deps.timeoutMs ?? REBUILD_TIMEOUT_MS);
     });
     try {
-      return await Promise.race([this.dispatch(input, controller.signal), timeout]);
+      return await Promise.race([this.start(input.requestId, controller.signal), timeout]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
   }
 
   /** No lanza nunca: cada rama devuelve un resultado. */
-  private async dispatch(input: { version: string }, signal: AbortSignal): Promise<RebuildOutcome> {
-    const { repository, workflowFile, ref } = this.deps;
-    let token: string;
+  private async start(requestId: string, abortSignal: AbortSignal): Promise<RebuildOutcome> {
     try {
-      const raw = await this.deps.token();
-      // Defensa en profundidad: un espacio inicial dejaría `Bearer  tok` y GitHub respondería 401.
-      token = typeof raw === 'string' ? raw.trim() : '';
-    } catch {
-      return { status: 'failed', reason: 'token_unavailable' };
-    }
-    if (token === '') {
-      return { status: 'failed', reason: 'token_empty' };
-    }
-    const send: DispatchFetch = this.deps.fetch ?? ((u, i) => fetch(u, i));
-    const url = `https://api.github.com/repos/${repository}/actions/workflows/${workflowFile}/dispatches`;
-    try {
-      const res = await send(url, {
-        method: 'POST',
-        headers: {
-          accept: 'application/vnd.github+json',
-          authorization: `Bearer ${token}`,
-          'x-github-api-version': API_VERSION,
-          'user-agent': 'canteras-admin-publish',
-          'content-type': 'application/json',
-        },
-        // Solo la versión del catálogo: el workflow la usa como mínima exigida.
-        body: JSON.stringify({ ref, inputs: { version: input.version } }),
-        signal,
-        // Una redirección podría llevar el token a otro host: se rechaza.
-        redirect: 'error',
-      });
-      // La doc actual muestra 200 (con el id de la ejecución); históricamente fue 204: ambos valen.
-      if (res.status === 200 || res.status === 204) return { status: 'requested' };
-      return { status: 'failed', reason: `http_${res.status}` };
-    } catch {
-      return { status: 'failed', reason: 'network_error' };
+      await this.deps.client.send(
+        new StartBuildCommand({
+          projectName: this.deps.projectName,
+          idempotencyToken: requestId,
+        }),
+        { abortSignal },
+      );
+      return { status: 'requested' };
+    } catch (error) {
+      return { status: 'failed', reason: reasonOf(error) };
     }
   }
 }

@@ -11,7 +11,7 @@
  *                         terminal interactiva, se pide dos veces SIN eco.
  *   USER_POOL_ID          opcional: evita consultar CloudFormation (stack canteras-auth-<env>).
  *   AWS_PROFILE / credenciales de AWS reales (cadena estándar del SDK).
- *   AWS_REGION            región de STS y CloudFormation; por defecto us-east-1. Defínela si el
+ *   AWS_REGION            región de STS y CloudFormation; por defecto us-east-2. Defínela si el
  *                         stack canteras-auth-<env> está en otra (Cognito usa la del user pool).
  * La contraseña se lee y se BORRA de process.env antes de crear cualquier cliente del SDK.
  *
@@ -34,6 +34,7 @@ import {
   takePasswordFromEnv,
   type CreateUserDeps,
 } from './create-user-lib';
+import { resolveScriptRegion } from './region-lib';
 
 // ANTES de crear cualquier cliente del SDK: un `credential_process` heredaría el entorno.
 const password = takePasswordFromEnv(process.env);
@@ -66,7 +67,7 @@ function promptHidden(label: string): Promise<string> {
   });
 }
 
-const region = process.env['AWS_REGION'] ?? process.env['AWS_DEFAULT_REGION'] ?? 'us-east-1';
+const region = resolveScriptRegion(process.env);
 
 const deps: CreateUserDeps = {
   env: process.env,

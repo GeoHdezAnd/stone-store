@@ -1,0 +1,14 @@
+{
+  "name": "canteras-sharp-lambda",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Dependencias de la Lambda MediaVariants para linux-arm64 (se instalan con npm ci)",
+  "dependencies": {
+    "sharp": "0.35.5"
+  },
+  "overrides": {
+    "@img/colour": "1.1.0",
+    "detect-libc": "2.1.2",
+    "semver": "7.8.6"
+  }
+}

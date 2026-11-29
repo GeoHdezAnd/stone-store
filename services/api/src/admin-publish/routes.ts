@@ -54,7 +54,7 @@ export interface PublishDeps {
 /**
  * Presupuesto de tiempo: la Lambda `AdminPublish` tiene 10 s (`infra/lib/api-stack.ts`). Peor caso:
  *   invalidación de CloudFront   3 000 ms  (aquí; además el cliente tiene 1 intento y 3 s en total)
- *   pedido de reconstrucción     3 000 ms  (`REBUILD_TIMEOUT_MS`, incluye la lectura de SSM)
+ *   pedido de reconstrucción     3 000 ms  (`REBUILD_TIMEOUT_MS`; StartBuild con 1 intento)
  *   resto                        1 500 ms  (~10 llamadas a DynamoDB/S3 de unos pocos ms, arranque en frío)
  *   -------------------------------------------------------
  *   total                        7 500 ms  -> margen de 2 500 ms bajo los 10 s.
@@ -70,7 +70,8 @@ const HISTORY_LIMIT = 20;
 const PENDING_LIMIT = 100;
 
 type InvalidationStatus = 'ok' | 'skipped' | 'failed';
-type RebuildStatus = 'requested' | 'failed' | 'not_configured';
+/** `busy`: ya hay un build en curso (CodeBuild solo permite uno a la vez); conviene reintentar. */
+type RebuildStatus = 'requested' | 'busy' | 'failed' | 'not_configured';
 
 const formatVersion = (n: number): string => `v${String(n).padStart(4, '0')}`;
 const sequenceOf = (version: string): number => Number(version.slice(1));
@@ -147,7 +148,7 @@ export function createPublishRoutes(deps: PublishDeps): Route[] {
 
   /**
    * Pide reconstruir el sitio. BEST-EFFORT: nunca lanza ni falla la publicación. Un fallo se
-   * registra solo con un código corto (`reason`), jamás con el token ni mensajes crudos.
+   * registra solo con un motivo de la lista cerrada (`reason`), jamás con mensajes crudos.
    */
   async function requestRebuild(version: string, ctx: HandlerContext): Promise<RebuildStatus> {
     try {
@@ -158,14 +159,14 @@ export function createPublishRoutes(deps: PublishDeps): Route[] {
           version,
           reason: out.reason,
         });
-        return 'failed';
+        return out.reason === 'busy' ? 'busy' : 'failed';
       }
       return out.status;
     } catch {
       ctx.log.error('site_rebuild_failed', {
         event: 'site_rebuild_failed',
         version,
-        reason: 'unexpected',
+        reason: 'unknown',
       });
       return 'failed';
     }

@@ -142,13 +142,32 @@ describe('DataStack', () => {
     expect(AUDIT_SCOPE_INDEX).toBe('scope-sk-index');
   });
 
-  it('en dev se borran con el stack y sin protección contra borrado', () => {
-    const tablas = Object.values(synth('dev').findResources('AWS::DynamoDB::Table'));
+  it.each(['dev', 'prod'] as const)(
+    'en AWS real (%s) TODAS las tablas tienen protección contra borrado y se conservan',
+    (name) => {
+      const tablas = Object.values(synth(name).findResources('AWS::DynamoDB::Table'));
+      expect(tablas).toHaveLength(12);
+      for (const t of tablas) {
+        expect(t.DeletionPolicy).toBe('Retain');
+        expect(t.UpdateReplacePolicy).toBe('Retain');
+        expect(t.Properties.DeletionProtectionEnabled).toBe(true);
+      }
+    },
+  );
+
+  it('con emulador (dev) las tablas son desechables: se borran con el stack y sin protección', () => {
+    const tablas = Object.values(synth('dev', true).findResources('AWS::DynamoDB::Table'));
+    expect(tablas).toHaveLength(13);
     for (const t of tablas) {
       expect(t.DeletionPolicy).toBe('Delete');
+      expect(t.UpdateReplacePolicy).toBe('Delete');
       expect(t.Properties.DeletionProtectionEnabled).toBeFalsy();
-      expect(t.Properties.PointInTimeRecoverySpecification).toBeUndefined();
     }
+  });
+
+  it('dev no activa PITR (tiene costo)', () => {
+    const tablas = Object.values(synth('dev').findResources('AWS::DynamoDB::Table'));
+    for (const t of tablas) expect(t.Properties.PointInTimeRecoverySpecification).toBeUndefined();
   });
 
   it('en prod se conservan, con protección contra borrado y PITR', () => {
@@ -163,9 +182,11 @@ describe('DataStack', () => {
     }
   });
 
-  it('en prod emulado no activa PITR (el emulador no lo soporta)', () => {
+  it('en prod emulado conserva la protección, pero no activa PITR (el emulador no lo soporta)', () => {
     const tablas = Object.values(synth('prod', true).findResources('AWS::DynamoDB::Table'));
     for (const t of tablas) {
+      expect(t.DeletionPolicy).toBe('Retain');
+      expect(t.Properties.DeletionProtectionEnabled).toBe(true);
       expect(t.Properties.PointInTimeRecoverySpecification).toBeUndefined();
     }
   });
