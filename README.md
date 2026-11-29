@@ -39,12 +39,12 @@ Orden de fases (el dashboard del dueño va antes que el sitio público; detalle 
 3. [x] Dashboard: publicar, tarifas y solicitudes.
 4. [x] Sitio público y formulario de cotización.
 
-**Hito: salida a AWS real** (pendiente): bootstrap acotado, despliegue manual y smoke test.
+**Hito: salida a AWS real** (en curso): el bootstrap acotado y el despliegue manual de la infraestructura (`dev`) están hechos; faltan el smoke test, los datos, los usuarios y la publicación de los sitios.
 
 5. [x] Flete automático.
 6. [x] Dashboard: métricas y operación.
 
-Las fases marcadas están implementadas y se probaron en Floci durante el desarrollo; no todo se volvió a probar ahí después de los cambios más recientes. El MFA del dashboard no se ha probado en el navegador. **Nada se ha desplegado en AWS real.**
+Las fases marcadas están implementadas y se probaron en Floci durante el desarrollo; no todo se volvió a probar ahí después de los cambios más recientes. El MFA del dashboard no se ha probado en el navegador. En AWS real (`dev`, `us-east-2`) la infraestructura está desplegada desde el 2026-11-29, todavía sin datos ni aplicación publicada.
 
 ## Desarrollo local con Floci
 
@@ -88,7 +88,7 @@ npx tsx scripts/seed.ts
 
 ## CI, despliegue y reconstrucción del sitio
 
-> **Estado:** la reconstrucción del sitio con CodeBuild, la protección de las tablas y todo lo demás de AWS real están implementados y verificados **solo con pruebas locales** (pruebas automatizadas y `cdk synth`). **No se han probado en AWS real.**
+> **Estado (2026-11-29):** los stacks de `dev` están desplegados en AWS real. De ahí solo se comprobó que `GET /health` responde, que `GET /admin/me` sin sesión responde 401, que los 16 roles de los stacks llevan el límite de permisos y que la tabla de datos tiene su política de stack. **Faltan** el smoke test (mínimo privilegio en ejecución, entre otros) y un primer build real en CodeBuild.
 
 | Qué                      | Cómo                                                                                                                                            |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
