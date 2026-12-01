@@ -258,9 +258,18 @@ describe('preflight: comprobaciones contra el despliegue existente', () => {
     },
   );
 
-  it('sin la política de stack en `data` no se despliega', async () => {
+  it('en prod, sin la política de stack en `data` no se despliega', async () => {
+    const stacks = Object.fromEntries(
+      Object.entries(healthy()).map(([name, stack]) => [name.replace(/-dev$/, '-prod'), stack]),
+    );
+    const r: StackReader = { ...reader(stacks), stackPolicy: async () => undefined };
+    const env = { ...liveEnv, APP_ENV: 'prod' };
+    expect((await checkLive(env, r, policyFile)).join('\n')).toContain('política de stack');
+  });
+
+  it('en dev no exige la política de stack: sus tablas son desechables', async () => {
     const r: StackReader = { ...reader(), stackPolicy: async () => undefined };
-    expect((await checkLive(liveEnv, r, policyFile)).join('\n')).toContain('política de stack');
+    expect(await checkLive(liveEnv, r, policyFile)).toEqual([]);
   });
 
   it.each<[string, Record<string, string>]>([

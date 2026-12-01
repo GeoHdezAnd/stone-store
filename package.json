@@ -16,7 +16,9 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "env:up": "tsx scripts/env.ts up",
+    "env:down": "tsx scripts/env.ts down"
   },
   "devDependencies": {
     "@aws-sdk/client-cloudformation": "3.1172.0",

@@ -44,10 +44,10 @@ const protectedTable = () => ({
 /** Lo que deja `-c packSharp=true` en el paquete de la Lambda de variantes. */
 const SHARP_PACKAGES = ['sharp', '@img/sharp-linux-arm64'];
 
-function fixture(): Fixture {
+function fixture(appEnv = 'dev'): Fixture {
   const result: Fixture = { manifest: { version: '1', artifacts: {} }, files: {} };
   for (const area of DEPLOY_AREAS) {
-    const name = `canteras-${area}-dev`;
+    const name = `canteras-${area}-${appEnv}`;
     const resource = area === 'data' ? protectedTable() : { Type: 'AWS::SNS::Topic' };
     result.files[`${name}.template.json`] = {
       Resources: { Algo: resource, CDKMetadata: { Type: 'AWS::CDK::Metadata' } },
@@ -361,12 +361,22 @@ describe('ensamblados que no se deben desplegar', () => {
     ['sin Properties', { Properties: undefined }],
     ['con DeletionPolicy Delete', { DeletionPolicy: 'Delete' }],
     ['sin UpdateReplacePolicy Retain', { UpdateReplacePolicy: 'Delete' }],
-  ])('una tabla %s', (_case, change) => {
-    rejects((f) => {
-      f.files['canteras-data-dev.template.json'] = {
-        Resources: { Algo: { ...protectedTable(), ...change } },
-      };
-    }, /data-dev.*protegida/);
+  ])('en prod, una tabla %s', (_case, change) => {
+    const data = fixture('prod');
+    data.files['canteras-data-prod.template.json'] = {
+      Resources: { Algo: { ...protectedTable(), ...change } },
+    };
+    const result = inspectAssembly(write(data), { ...OPTIONS, appEnv: 'prod' });
+    expect(result.problems.join('\n')).toMatch(/data-prod.*protegida/);
+    expect(result.hash).toBeUndefined();
+  });
+
+  it('en dev acepta tablas desechables', () => {
+    const data = fixture();
+    data.files['canteras-data-dev.template.json'] = {
+      Resources: { Algo: { Type: 'AWS::DynamoDB::Table', DeletionPolicy: 'Delete' } },
+    };
+    expect(inspect(data).problems).toEqual([]);
   });
 
   // Lo que sintetiza `-c skipSiteSource=true` no trae el código del sitio.

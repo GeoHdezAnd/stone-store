@@ -4,8 +4,8 @@
  * Uso: npx tsx scripts/preflight.ts <synth|live>
  *   synth  variables que cambian la plantilla (no llama a AWS).
  *   live   contra AWS (solo lectura), antes de ACTUALIZAR: los stacks existen y se pueden
- *          actualizar, las variables apuntan a las distribuciones reales y `data` tiene su política
- *          de stack.
+ *          actualizar, las variables apuntan a las distribuciones reales y, en `prod`, `data` tiene
+ *          su política de stack.
  * La lógica vive en preflight-lib.ts.
  */
 import { readFileSync } from 'node:fs';

@@ -66,7 +66,7 @@ interface Template {
   Resources?: Record<string, Resource>;
 }
 
-/** En AWS real ninguna tabla se puede borrar por accidente (`infra/lib/data-stack.ts`). */
+/** En `prod` ninguna tabla se puede borrar por accidente (`infra/lib/data-stack.ts`). */
 const isProtectedTable = (table: Resource): boolean =>
   table.Properties?.DeletionProtectionEnabled === true &&
   table.DeletionPolicy === 'Retain' &&
@@ -168,9 +168,11 @@ export function inspectAssembly(dir: string, options: AssemblyOptions): Assembly
       if (area === 'data' && !types.includes('AWS::DynamoDB::Table')) {
         problems.push(`${name} no tiene ninguna tabla de DynamoDB.`);
       }
-      const unprotected = Object.values(template.Resources ?? {}).some(
-        (resource) => resource.Type === 'AWS::DynamoDB::Table' && !isProtectedTable(resource),
-      );
+      const unprotected =
+        options.appEnv === 'prod' &&
+        Object.values(template.Resources ?? {}).some(
+          (resource) => resource.Type === 'AWS::DynamoDB::Table' && !isProtectedTable(resource),
+        );
       if (unprotected) {
         problems.push(`${name} tiene una tabla no protegida (faltan deletionProtection o Retain).`);
       }

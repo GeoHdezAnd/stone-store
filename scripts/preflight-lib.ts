@@ -216,8 +216,8 @@ const errorName = (error: unknown): string => (error instanceof Error ? error.na
 
 /**
  * Comprueba lo desplegado antes de ACTUALIZAR (el primer despliegue no pasa por aquí): los stacks
- * existen y se pueden actualizar, las variables apuntan a las distribuciones reales y `data` tiene
- * su política de stack.
+ * existen y se pueden actualizar, las variables apuntan a las distribuciones reales y, en `prod`,
+ * `data` tiene su política de stack.
  */
 export async function checkLive(
   env: NodeJS.ProcessEnv,
@@ -263,6 +263,8 @@ export async function checkLive(
     }
   }
 
+  // Solo `prod` protege sus datos: las tablas de `dev` son desechables.
+  if (appEnv !== 'prod') return problems;
   if (outputs.has('data')) {
     try {
       const body = await reader.stackPolicy(`canteras-data-${appEnv}`);

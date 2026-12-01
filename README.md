@@ -125,12 +125,29 @@ npx tsx scripts/preflight.ts live    # antes de ACTUALIZAR: stacks, distribucion
 
 ### Protección de las tablas
 
-En AWS real (`dev` y `prod`) todas las tablas de DynamoDB llevan `deletionProtection` y `RETAIN`: `cdk destroy` las deja en la cuenta y hay que borrarlas a mano. Con Floci son desechables. Además, hay que aplicar una vez la [política de stack](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html) de `infra/policies/data-stack-policy.json`, que niega reemplazarlas o quitarlas en una actualización. Se aplica desde la raíz en cuanto exista el stack de datos (para `dev`):
+En `prod` todas las tablas de DynamoDB llevan `deletionProtection` y `RETAIN`. En `dev` (AWS real y Floci) son desechables: se borran con el stack, junto con sus datos. En `prod`, además, hay que aplicar una vez la [política de stack](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/protect-stack-resources.html) de `infra/policies/data-stack-policy.json`, que niega reemplazarlas o quitarlas en una actualización. Se aplica desde la raíz en cuanto exista el stack de datos:
 
 ```sh
-aws cloudformation set-stack-policy --region us-east-2 --stack-name canteras-data-dev \
+aws cloudformation set-stack-policy --region us-east-2 --stack-name canteras-data-prod \
   --stack-policy-body file://infra/policies/data-stack-policy.json
 ```
+
+### Crear y destruir `dev`
+
+`dev` es una demo: `npm run env:up` la crea y `npm run env:down` la borra **con todos sus datos y usuarios, sin recuperación**. Solo funcionan con `dev` en AWS real, comparan la cuenta de tus credenciales con `EXPECTED_AWS_ACCOUNT` y piden confirmación escrita. Requieren el bootstrap ya hecho.
+
+```sh
+export AWS_PROFILE=<perfil> EXPECTED_AWS_ACCOUNT=<cuenta de 12 dígitos>
+# Solo para env:up
+export OWNER_EMAIL=<correo> ALERT_EMAIL=<correo> SES_IDENTITY_ARN=<arn> \
+  TURNSTILE_SECRET_PARAM=/canteras/dev/turnstile-secret PUBLIC_TURNSTILE_SITE_KEY=<clave de sitio>
+npm run env:up    # muestra el diff antes de cada uno de sus dos despliegues
+npm run env:down
+```
+
+- `env:up` necesita el árbol de git limpio y red. Al terminar quedan pasos manuales: el dominio en Turnstile, la confirmación del correo de SNS, el MFA y **Publicar** desde el dashboard.
+- `env:down` se detiene si las tablas desplegadas todavía están protegidas. En un entorno creado antes de este cambio, despliega primero `canteras-data-dev`.
+- Se conservan el bootstrap de CDK, el parámetro de Turnstile y la identidad de SES. Revisa en la consola que no queden recursos `canteras-*`.
 
 ## Convenciones
 

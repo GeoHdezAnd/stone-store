@@ -142,18 +142,15 @@ describe('DataStack', () => {
     expect(AUDIT_SCOPE_INDEX).toBe('scope-sk-index');
   });
 
-  it.each(['dev', 'prod'] as const)(
-    'en AWS real (%s) TODAS las tablas tienen protección contra borrado y se conservan',
-    (name) => {
-      const tablas = Object.values(synth(name).findResources('AWS::DynamoDB::Table'));
-      expect(tablas).toHaveLength(12);
-      for (const t of tablas) {
-        expect(t.DeletionPolicy).toBe('Retain');
-        expect(t.UpdateReplacePolicy).toBe('Retain');
-        expect(t.Properties.DeletionProtectionEnabled).toBe(true);
-      }
-    },
-  );
+  it('en AWS real dev las tablas son desechables: se borran con el stack y sin protección', () => {
+    const tablas = Object.values(synth('dev').findResources('AWS::DynamoDB::Table'));
+    expect(tablas).toHaveLength(12);
+    for (const t of tablas) {
+      expect(t.DeletionPolicy).toBe('Delete');
+      expect(t.UpdateReplacePolicy).toBe('Delete');
+      expect(t.Properties.DeletionProtectionEnabled).toBeFalsy();
+    }
+  });
 
   it('con emulador (dev) las tablas son desechables: se borran con el stack y sin protección', () => {
     const tablas = Object.values(synth('dev', true).findResources('AWS::DynamoDB::Table'));
@@ -175,6 +172,7 @@ describe('DataStack', () => {
     expect(tablas).toHaveLength(12);
     for (const t of tablas) {
       expect(t.DeletionPolicy).toBe('Retain');
+      expect(t.UpdateReplacePolicy).toBe('Retain');
       expect(t.Properties.DeletionProtectionEnabled).toBe(true);
       expect(t.Properties.PointInTimeRecoverySpecification).toEqual({
         PointInTimeRecoveryEnabled: true,
